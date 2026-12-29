@@ -66,7 +66,7 @@ describe('Static web assets and CSP alignment', () => {
 
   it('documents Tier 0, Tier 1, Tier 2 and all env vars in README.md', () => {
     const readme = read('README.md');
-    for (const token of ['Tier 0', 'Tier 1', 'Tier 2', 'ADDR', 'ALLOWED_ORIGINS', 'TRUSTED_PROXIES', 'LOG_LEVEL', 'LOG_FORMAT']) {
+    for (const token of ['Tier 0', 'Tier 1', 'Tier 2', 'PAW', 'PowerShell', 'ADDR', 'ALLOWED_ORIGINS', 'TRUSTED_PROXIES', 'LOG_LEVEL', 'LOG_FORMAT']) {
       assert.ok(readme.includes(token), `README.md missing expected content: ${token}`);
     }
   });
@@ -82,7 +82,7 @@ describe('Static web assets and CSP alignment', () => {
     assert.match(html, /<meta\s+name="color-scheme"\s+content="light dark"\s*\/?>/i);
     assert.ok(html.includes('<nav '), 'website/index.html missing <nav>');
     assert.ok(html.includes('<main '), 'website/index.html missing <main>');
-    for (const tier of ['Tier 0', 'Tier 1', 'Tier 2']) {
+    for (const tier of ['Tier 0', 'Tier 1', 'Tier 2', 'PAW', 'PowerShell']) {
       assert.ok(html.includes(tier), `website/index.html missing ${tier}`);
     }
 

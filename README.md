@@ -24,6 +24,10 @@ Shared clipboards, SMB file shares, chat apps, and email bridge these tiers by e
 - The relay server routes **opaque ciphertext only** in memory — it never sees the room name, password, plaintext text, or file contents.
 - Shared files auto-expire after **5 minutes** in the client, and idle rooms are pruned after **30 minutes** in server memory.
 
+### Real-World Workflow: Daily Driver (AI) → PAW
+
+A common scenario is drafting or troubleshooting a **PowerShell script** with an AI assistant on your daily driver workstation (Tier 2) and needing to bring that code onto your **Privileged Access Workstation (PAW / Tier 0)** securely. Tier-Drop bridges that gap without enabling cross-tier clipboard redirection, exposing sensitive snippets to **clipboard hijacking** or **keyloggers / clipboard scrapers** on shared jump channels, or pasting through untrusted third-party pastebins.
+
 ---
 
 ## Security & Cryptographic Design

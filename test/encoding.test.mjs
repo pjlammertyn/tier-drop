@@ -8,6 +8,7 @@ import {
   toBase64Url,
   isValidFileRecord,
   sanitizeDownloadName,
+  inspectAndSanitizeSharedText,
   sanitizeSharedText,
   escapeHtml
 } from '../frontend/src/encoding.js';
@@ -82,19 +83,26 @@ describe('encoding.js', () => {
     assert.equal(isValidFileRecord({ ...valid, dataUrl: 'javascript:alert(1)' }), false);
   });
 
-  it('sanitizes download filenames including BiDi overrides and leading dots', () => {
+  it('sanitizes download filenames including BiDi overrides, zero-width chars, and leading dots', () => {
     assert.equal(sanitizeDownloadName('../evil/path:name*?.txt\x00\n'), '_evil_path_name__.txt__');
     assert.equal(sanitizeDownloadName('\u202Efdp.exe'), '_fdp.exe');
     assert.equal(sanitizeDownloadName('\u202A\u2066\u2069name.ps1'), '___name.ps1');
+    assert.equal(sanitizeDownloadName('\u061C\u200B\u200F\u2060\uFEFF\u00ADok.ps1'), '______ok.ps1');
     assert.equal(sanitizeDownloadName('.bashrc'), 'bashrc');
     assert.equal(sanitizeDownloadName('...'), 'download');
     assert.equal(sanitizeDownloadName(''), 'download');
     assert.equal(sanitizeDownloadName(null), 'download');
   });
 
-  it('sanitizes shared text preserving tabs and newlines', () => {
+  it('sanitizes shared text preserving tabs and newlines while stripping BiDi and zero-width chars', () => {
     assert.equal(sanitizeSharedText('a\r\nb\rc\t\x00\x07\x1fd\x7fe'), 'a\nb\nc\tde');
     assert.equal(sanitizeSharedText(42), '');
+
+    const trojan = 'Write-Host "\u202Eevil\u2069"\u200B\u200C\u200D\u2060\uFEFF\u061C\u200E\u200F\u00AD';
+    const inspected = inspectAndSanitizeSharedText(trojan);
+    assert.equal(inspected.text, 'Write-Host "evil"');
+    assert.equal(inspected.strippedInvisibleCount, 11);
+    assert.deepEqual(inspectAndSanitizeSharedText(null), { text: '', strippedInvisibleCount: 0 });
   });
 
   it('escapes HTML special characters', () => {

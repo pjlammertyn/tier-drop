@@ -78,32 +78,37 @@ func TestClient_EnqueueDequeueByteCap(t *testing.T) {
 	}
 }
 
-func TestRoom_VerifyOrBindAuth(t *testing.T) {
+func TestCompositeRoomKey(t *testing.T) {
 	t.Parallel()
 
-	r := &Room{clients: make(map[*Client]struct{}), lastAct: time.Now()}
-	if !r.verifyOrBindAuth("token-alpha-123456") {
-		t.Fatal("first auth token should bind and succeed")
+	k1 := compositeRoomKey("roomAlpha1", "token-alpha-123456")
+	k2 := compositeRoomKey("roomAlpha1", "token-alpha-123456")
+	if k1 != k2 {
+		t.Fatal("compositeRoomKey must be deterministic")
 	}
-	if !r.verifyOrBindAuth("token-alpha-123456") {
-		t.Fatal("matching auth token should succeed")
+	if k1 == compositeRoomKey("roomBeta22", "token-alpha-123456") {
+		t.Fatal("compositeRoomKey must depend on roomName")
 	}
-	if r.verifyOrBindAuth("token-wrong-123456") {
-		t.Fatal("mismatched auth token should fail")
+	if k1 == compositeRoomKey("roomAlpha1", "token-wrong-123456") {
+		t.Fatal("compositeRoomKey must depend on roomAuth")
+	}
+	if compositeRoomKey("ab", "c") == compositeRoomKey("a", "bc") {
+		t.Fatal("compositeRoomKey must prevent concatenation collisions")
 	}
 }
 
 func TestGetOrCreateRoom(t *testing.T) {
 	t.Run("creates and reuses room", func(t *testing.T) {
 		resetGlobals(t)
-		r1, err := getOrCreateRoom("roomOne1")
+		key := compositeRoomKey("roomOne1", "auth-token-123456")
+		r1, err := getOrCreateRoom(key, roomTag("roomOne1"))
 		if err != nil {
 			t.Fatalf("getOrCreateRoom first call error = %v", err)
 		}
 		if r1 == nil {
 			t.Fatal("expected non-nil room")
 		}
-		r2, err := getOrCreateRoom("roomOne1")
+		r2, err := getOrCreateRoom(key, roomTag("roomOne1"))
 		if err != nil {
 			t.Fatalf("getOrCreateRoom second call error = %v", err)
 		}
@@ -115,23 +120,28 @@ func TestGetOrCreateRoom(t *testing.T) {
 	t.Run("evicts oldest empty room when at maxRooms", func(t *testing.T) {
 		resetGlobals(t)
 		base := time.Now().Add(-10 * time.Minute)
+		oldestKey := compositeRoomKey("room-0000", "auth-0000-123456")
+		newerKey := compositeRoomKey("room-0001", "auth-0001-123456")
 		roomsMu.Lock()
 		for i := 0; i < maxRooms; i++ {
-			rooms[fmt.Sprintf("room-%04d", i)] = &Room{
+			name := fmt.Sprintf("room-%04d", i)
+			auth := fmt.Sprintf("auth-%04d-123456", i)
+			rooms[compositeRoomKey(name, auth)] = &Room{
 				clients: make(map[*Client]struct{}),
 				lastAct: base.Add(time.Duration(i) * time.Second),
+				tag:     roomTag(name),
 			}
 		}
 		roomsMu.Unlock()
 
-		r, err := getOrCreateRoom("replacement-room")
+		r, err := getOrCreateRoom(compositeRoomKey("replacement-room", "auth-repl-123456"), roomTag("replacement-room"))
 		if err != nil || r == nil {
 			t.Fatalf("expected eviction to succeed, got (%v, %v)", r, err)
 		}
-		if lookupRoom("room-0000") != nil {
+		if lookupRoom(oldestKey) != nil {
 			t.Error("expected oldest empty room-0000 to be evicted")
 		}
-		if lookupRoom("room-0001") == nil {
+		if lookupRoom(newerKey) == nil {
 			t.Error("expected newer empty room-0001 to remain")
 		}
 	})
@@ -140,14 +150,17 @@ func TestGetOrCreateRoom(t *testing.T) {
 		resetGlobals(t)
 		roomsMu.Lock()
 		for i := 0; i < maxRooms; i++ {
-			rooms[fmt.Sprintf("room-%04d", i)] = &Room{
+			name := fmt.Sprintf("room-%04d", i)
+			auth := fmt.Sprintf("auth-%04d-123456", i)
+			rooms[compositeRoomKey(name, auth)] = &Room{
 				clients: map[*Client]struct{}{newClient(): {}},
 				lastAct: time.Now(),
+				tag:     roomTag(name),
 			}
 		}
 		roomsMu.Unlock()
 
-		r, err := getOrCreateRoom("overflow-room")
+		r, err := getOrCreateRoom(compositeRoomKey("overflow-room", "auth-over-123456"), roomTag("overflow-room"))
 		if r != nil {
 			t.Fatalf("expected nil room, got %v", r)
 		}
@@ -160,7 +173,8 @@ func TestGetOrCreateRoom(t *testing.T) {
 func TestLookupRoom(t *testing.T) {
 	resetGlobals(t)
 
-	if got := lookupRoom("nonexistent-room"); got != nil {
+	missingKey := compositeRoomKey("nonexistent-room", "auth-none-123456")
+	if got := lookupRoom(missingKey); got != nil {
 		t.Fatalf("expected nil for unknown room, got %v", got)
 	}
 	roomsMu.Lock()
@@ -170,12 +184,16 @@ func TestLookupRoom(t *testing.T) {
 		t.Fatalf("lookupRoom must not create rooms; count = %d", count)
 	}
 
-	created, err := getOrCreateRoom("existing-room")
+	existingKey := compositeRoomKey("existing-room", "auth-exist-123456")
+	created, err := getOrCreateRoom(existingKey, roomTag("existing-room"))
 	if err != nil {
 		t.Fatalf("getOrCreateRoom error = %v", err)
 	}
-	if got := lookupRoom("existing-room"); got != created {
+	if got := lookupRoom(existingKey); got != created {
 		t.Fatalf("lookupRoom returned %v, want %v", got, created)
+	}
+	if got := lookupRoom(compositeRoomKey("existing-room", "auth-wrong-123456")); got != nil {
+		t.Fatalf("lookupRoom with wrong auth must return nil, got %v", got)
 	}
 }
 

@@ -12,15 +12,10 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// GET /api/events?room=...
+// GET /api/events
 // ---------------------------------------------------------------------------
 
 func handleEvents(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
 	if !checkOrigin(w, r) {
 		slog.Warn("sse origin rejected",
 			"client", clientKey(r),
@@ -31,6 +26,21 @@ func handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Preflight must be handled before the method check.
+	if r.Method == http.MethodOptions {
+		h := w.Header()
+		h.Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		h.Set("Access-Control-Allow-Headers", "X-Room-Id, X-Room-Auth")
+		h.Set("Access-Control-Max-Age", "600")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET, OPTIONS")
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
 	key := clientKey(r)
 	if !sseLimiter.allow(key) {
 		slog.Warn("sse rate limit exceeded", "client", key)
@@ -38,10 +48,18 @@ func handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	roomName := r.URL.Query().Get("room")
+	roomName := strings.TrimSpace(r.Header.Get("X-Room-Id"))
 	if !roomNameRe.MatchString(roomName) {
 		slog.Warn("sse invalid room", "client", key)
 		http.Error(w, "invalid room", http.StatusBadRequest)
+		return
+	}
+	tag := roomTag(roomName)
+
+	roomAuth := strings.TrimSpace(r.Header.Get("X-Room-Auth"))
+	if len(roomAuth) < minRoomAuthLen || len(roomAuth) > maxRoomAuthLen {
+		slog.Warn("sse missing or invalid room auth", "client", key, "room", tag)
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 
@@ -52,7 +70,8 @@ func handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	defer releaseConn(key)
 
-	room, err := getOrCreateRoom(roomName)
+	roomKey := compositeRoomKey(roomName, roomAuth)
+	room, err := getOrCreateRoom(roomKey, tag)
 	if err != nil {
 		slog.Warn("sse room unavailable", "client", key, "error", err)
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
@@ -63,7 +82,7 @@ func handleEvents(w http.ResponseWriter, r *http.Request) {
 	room.mu.Lock()
 	if len(room.clients) >= maxClientsPerRoom {
 		room.mu.Unlock()
-		slog.Warn("sse room full", "client", key, "room", roomTag(roomName), "limit", maxClientsPerRoom)
+		slog.Warn("sse room full", "client", key, "room", tag, "limit", maxClientsPerRoom)
 		http.Error(w, "room full", http.StatusServiceUnavailable)
 		return
 	}
@@ -74,7 +93,6 @@ func handleEvents(w http.ResponseWriter, r *http.Request) {
 
 	startedAt := time.Now()
 	disconnectReason := "client_closed"
-	tag := roomTag(roomName)
 	slog.Info("sse client connected", "client", key, "room", tag, "room_clients", clientCount)
 
 	// Do NOT close client.ch here: handleSend may still be about to send on it.
@@ -146,7 +164,7 @@ func handleEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------------------------------------------------------------------------
-// POST /api/send?room=...
+// POST /api/send
 // ---------------------------------------------------------------------------
 
 func handleSend(w http.ResponseWriter, r *http.Request) {
@@ -164,7 +182,7 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodOptions {
 		h := w.Header()
 		h.Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-		h.Set("Access-Control-Allow-Headers", "Content-Type, X-Room-Auth")
+		h.Set("Access-Control-Allow-Headers", "Content-Type, X-Room-Id, X-Room-Auth")
 		h.Set("Access-Control-Max-Age", "600")
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -186,7 +204,7 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	roomName := r.URL.Query().Get("room")
+	roomName := strings.TrimSpace(r.Header.Get("X-Room-Id"))
 	if !roomNameRe.MatchString(roomName) {
 		slog.Warn("send invalid room", "client", key)
 		http.Error(w, "invalid room", http.StatusBadRequest)
@@ -202,15 +220,11 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	room := lookupRoom(roomName)
+	roomKey := compositeRoomKey(roomName, roomAuth)
+	room := lookupRoom(roomKey)
 	if room == nil {
 		slog.Debug("send unknown room", "client", key, "room", tag)
 		http.Error(w, "unknown room", http.StatusNotFound)
-		return
-	}
-	if !room.verifyOrBindAuth(roomAuth) {
-		slog.Warn("send room auth mismatch", "client", key, "room", tag)
-		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 

@@ -13,7 +13,7 @@ const (
 	maxRooms          = 500
 	maxSSEPerIP       = 10
 
-	maxTextBodySize      = 256 << 10 // 256 KiB per text CRDT message
+	maxTextBodySize      = 256 << 10 // 256 KiB per encrypted text message
 	maxFileBodySize      = 20 << 20  // 20 MiB per file message; supports up to 10 MB files with encryption/base64 overhead
 	clientBufSize        = 32        // buffer per client for bursty updates (e.g. fast typing)
 	maxClientQueuedBytes = 24 << 20  // per-client queued frame byte cap to prevent slow-reader OOM

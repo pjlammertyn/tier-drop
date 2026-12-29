@@ -12,7 +12,7 @@ func clearGlobals() {
 	trustedProxies = nil
 
 	roomsMu.Lock()
-	rooms = make(map[string]*Room)
+	rooms = make(map[[32]byte]*Room)
 	roomsMu.Unlock()
 
 	connMu.Lock()

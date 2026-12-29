@@ -63,9 +63,9 @@
         <a class="btn btn-secondary" href="https://github.com/pjlammertyn/tier-drop">View on GitHub</a>
       </div>
       <ul class="spec-pills">
-        <li>PBKDF2 600k</li>
+        <li>PBKDF2 + HKDF</li>
         <li>AES-256-GCM + AAD</li>
-        <li>Yjs CRDT Sync</li>
+        <li>Auth SSE Streams</li>
         <li>5m File TTL</li>
         <li>Zero Persistence</li>
         <li>Go Static Binary</li>
@@ -141,18 +141,18 @@
 
         <div class="feature-grid">
           <article class="feature-card">
-            <h3>PBKDF2 Key Splitting</h3>
+            <h3>PBKDF2 + HKDF Key Splitting</h3>
             <p>
-              Runs 600,000 iterations of PBKDF2-HMAC-SHA256 with salt <code>tier-drop-v1:&lt;roomName&gt;</code>
-              to derive 768 bits: a non-extractable AES-256-GCM key, an opaque <code>serverRoomId</code>, and an <code>X-Room-Auth</code> header token.
+              Runs 600,000 iterations of PBKDF2-HMAC-SHA256 once (256 bits) with salt <code>tier-drop-v2:&lt;roomName&gt;</code>,
+              then expands via HKDF-SHA256 into a non-extractable AES-256-GCM key, <code>X-Room-Id</code>, and <code>X-Room-Auth</code> headers (never in URLs or proxy logs).
             </p>
           </article>
 
           <article class="feature-card">
             <h3>AES-256-GCM &amp; Replay Guard</h3>
             <p>
-              Each text update and file upload gets a fresh 96-bit random IV and binds
-              <code>serverRoomId</code> as AAD, while encrypted <code>sentAt</code> timestamps and seen-ID checks block file replays.
+              Each versioned text snapshot and file upload gets a fresh 96-bit IV and binds
+              <code>serverRoomId</code> as AAD, with nonce-bound initial sync, per-sender sequences, 5-minute clock-skew warnings, and BiDi/zero-width stripping.
             </p>
           </article>
 
@@ -321,7 +321,7 @@ ADDR=127.0.0.1:8080 go run .</code></pre>
 
         <div class="limits-grid">
           <div class="limit-item"><strong>10 MB</strong><span>Max raw file size (20 MiB body)</span></div>
-          <div class="limit-item"><strong>256 KiB</strong><span>Max text CRDT payload</span></div>
+          <div class="limit-item"><strong>256 KiB</strong><span>Max encrypted text payload (~190 KB raw)</span></div>
           <div class="limit-item"><strong>1 / 20s</strong><span>File upload rate limit per IP</span></div>
           <div class="limit-item"><strong>120 / s</strong><span>Text update rate limit per IP</span></div>
           <div class="limit-item"><strong>500</strong><span>Max active rooms</span></div>
@@ -386,6 +386,7 @@ ADDR=127.0.0.1:8080 go run .</code></pre>
       <span>Tier-Drop &mdash; Zero-knowledge relay for Tier 0, Tier 1, and Tier 2.</span>
       <nav class="footer-links" aria-label="Footer">
         <a href="https://github.com/pjlammertyn/tier-drop">Repository</a>
+        <a href="https://github.com/pjlammertyn/tier-drop/blob/main/SECURITY.md">Security</a>
         <a href="https://github.com/pjlammertyn/tier-drop/pkgs/container/tier-drop">Container Image</a>
         <a href="https://github.com/pjlammertyn/tier-drop/releases">Releases</a>
       </nav>

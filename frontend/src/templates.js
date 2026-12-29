@@ -8,6 +8,7 @@ import {
   showPass,
   showJoinedPass,
   fileToast,
+  statusToast,
   showStartupNotifPrompt
 } from './state.js';
 import { toSafeOctetStreamDataUrl, sanitizeDownloadName } from './encoding.js';
@@ -36,6 +37,25 @@ export function renderFileToast() {
         <div class="file-toast-sub">${toast.name} (${toast.size})</div>
       </div>
       <button type="button" class="file-toast-close" @click=${() => fileToast.set(null)} title="Dismiss">✕</button>
+    </div>
+  `;
+}
+
+export function renderStatusToast() {
+  const toast = statusToast.get();
+  if (!toast) return '';
+  const level = toast.level === 'error' || toast.level === 'warning' ? toast.level : 'info';
+  const icon = level === 'error' ? '⛔' : level === 'warning' ? '⚠️' : 'ℹ️';
+  const role = level === 'info' ? 'status' : 'alert';
+  const ariaLive = level === 'info' ? 'polite' : 'assertive';
+  return html`
+    <div class="status-toast status-toast-${level}" role="${role}" aria-live="${ariaLive}">
+      <span class="status-toast-icon">${icon}</span>
+      <div class="status-toast-body">
+        <div class="status-toast-title">${toast.title}</div>
+        <div class="status-toast-sub">${toast.message}</div>
+      </div>
+      <button type="button" class="status-toast-close" @click=${() => statusToast.set(null)} title="Dismiss">✕</button>
     </div>
   `;
 }
@@ -283,6 +303,7 @@ export function renderApp(app) {
   return html`
     ${renderStartupNotifBanner(app)}
     ${renderFileToast()}
+    ${renderStatusToast()}
     ${!joined ? renderJoinView(app, status) : renderWorkspaceView(app, status, files)}
   `;
 }

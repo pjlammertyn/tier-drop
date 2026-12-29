@@ -28,4 +28,5 @@ export const sharedFiles = signal([]);
 export const showPass = signal(false);
 export const showJoinedPass = signal(false);
 export const fileToast = signal(null);
+export const statusToast = signal(null);
 export const showStartupNotifPrompt = signal(false);

@@ -174,72 +174,14 @@ export const signal = (initial) => {
 };
 `;
 
-  const yjsMock = `
-class MockText {
-  constructor() {
-    this._value = '';
-    this._observers = [];
-  }
-  get length() { return this._value.length; }
-  toString() { return this._value; }
-  observe(fn) { this._observers.push(fn); }
-  delete(index, len) {
-    this._value = this._value.slice(0, index) + this._value.slice(index + len);
-    this._emit();
-  }
-  insert(index, str) {
-    this._value = this._value.slice(0, index) + str + this._value.slice(index);
-    this._emit();
-  }
-  _emit() {
-    for (const fn of this._observers) fn();
-  }
-}
-
-export class Doc {
-  constructor() {
-    this._texts = new Map();
-    this._listeners = new Map();
-  }
-  getText(name) {
-    if (!this._texts.has(name)) {
-      this._texts.set(name, new MockText());
-    }
-    return this._texts.get(name);
-  }
-  on(event, fn) {
-    if (!this._listeners.has(event)) {
-      this._listeners.set(event, []);
-    }
-    this._listeners.get(event).push(fn);
-  }
-  transact(fn, origin) {
-    fn();
-    const handlers = this._listeners.get('update') || [];
-    const payload = new TextEncoder().encode(this.getText('shared-text').toString());
-    for (const h of handlers) h(payload, origin);
-  }
-  destroy() {
-    this._texts.clear();
-    this._listeners.clear();
-  }
-}
-
-export const encodeStateVector = () => new Uint8Array([1, 2, 3]);
-export const encodeStateAsUpdate = (doc) => new TextEncoder().encode(doc.getText('shared-text').toString());
-export const applyUpdate = (doc, update) => {
-  const txt = doc.getText('shared-text');
-  txt.delete(0, txt.length);
-  txt.insert(0, new TextDecoder().decode(update));
-};
-`;
+  const yjsRemoved = true;
+  void yjsRemoved;
 
   registerHooks({
     resolve(specifier, context, nextResolve) {
       if (
         specifier === 'lit' ||
         specifier === '@lit-labs/signals' ||
-        specifier === 'yjs' ||
         specifier === './prism.js'
       ) {
         return {
@@ -257,9 +199,6 @@ export const applyUpdate = (doc, update) => {
       if (url === 'mock-pkg:@lit-labs/signals') {
         return { format: 'module', shortCircuit: true, source: signalsMock };
       }
-      if (url === 'mock-pkg:yjs') {
-        return { format: 'module', shortCircuit: true, source: yjsMock };
-      }
       if (url === 'mock-pkg:./prism.js') {
         return { format: 'module', shortCircuit: true, source: '' };
       }
@@ -268,18 +207,48 @@ export const applyUpdate = (doc, update) => {
   });
 }
 
-class MockEventSource {
-  constructor(url) {
-    this.url = url;
-    this.closed = false;
-    this.onopen = null;
-    this.onerror = null;
-    this.onmessage = null;
-    envState.eventSources.push(this);
-  }
-  close() {
-    this.closed = true;
-  }
+export function createMockSSEResponse(signal) {
+  const encoder = new TextEncoder();
+  let controllerRef = null;
+  let aborted = false;
+  let closed = false;
+
+  const stream = new ReadableStream({
+    start(ctrl) {
+      controllerRef = ctrl;
+      if (signal) {
+        signal.addEventListener('abort', () => {
+          aborted = true;
+          if (!closed) {
+            closed = true;
+            try { ctrl.close(); } catch (_) {}
+          }
+        });
+      }
+    }
+  });
+
+  return {
+    response: {
+      ok: true,
+      status: 200,
+      body: stream
+    },
+    push(text) {
+      if (!closed && controllerRef) {
+        controllerRef.enqueue(encoder.encode(text));
+      }
+    },
+    end() {
+      if (!closed && controllerRef) {
+        closed = true;
+        try { controllerRef.close(); } catch (_) {}
+      }
+    },
+    isAborted() {
+      return aborted;
+    }
+  };
 }
 
 class MockNotification {
@@ -331,7 +300,6 @@ function installGlobals() {
   globalThis.localStorage = localStorage;
   globalThis.sessionStorage = sessionStorage;
   globalThis.Notification = MockNotification;
-  globalThis.EventSource = MockEventSource;
   globalThis.customElements = {
     define(name, ctor) {
       envState.definedElements.set(name, ctor);
@@ -397,6 +365,7 @@ export function resetEnv(mod) {
     mod.showPass.set(false);
     mod.showJoinedPass.set(false);
     mod.fileToast.set(null);
+    if (mod.statusToast) mod.statusToast.set(null);
     mod.showStartupNotifPrompt.set(false);
   }
 }

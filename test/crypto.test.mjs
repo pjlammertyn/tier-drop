@@ -9,7 +9,7 @@ import {
 import { base64ToBytes, bytesToBase64 } from '../frontend/src/encoding.js';
 
 describe('crypto.js', () => {
-  it('derives deterministic 768-bit split secrets with distinct room ID and auth token', async () => {
+  it('derives deterministic PBKDF2-256 + HKDF-SHA256 split secrets with distinct room ID and auth token', async () => {
     const a1 = await deriveRoomSecrets('strong-passphrase-123', 'roomAlpha1');
     const a2 = await deriveRoomSecrets('strong-passphrase-123', 'roomAlpha1');
     const diffPass = await deriveRoomSecrets('different-passphrase-456', 'roomAlpha1');

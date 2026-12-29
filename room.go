@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"errors"
 	"log/slog"
 	"regexp"
@@ -54,75 +53,78 @@ func (c *Client) dequeue(frame []byte) {
 }
 
 type Room struct {
-	mu       sync.Mutex
-	clients  map[*Client]struct{}
-	lastAct  time.Time
-	authHash [32]byte
-	hasAuth  bool
+	mu      sync.Mutex
+	clients map[*Client]struct{}
+	lastAct time.Time
+	tag     string
 }
 
-// verifyOrBindAuth binds the SHA-256 digest of the first X-Room-Auth token seen
-// for this room and verifies subsequent /api/send tokens in constant time.
-func (r *Room) verifyOrBindAuth(token string) bool {
-	sum := sha256.Sum256([]byte(token))
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.hasAuth {
-		r.authHash = sum
-		r.hasAuth = true
-		return true
-	}
-	return subtle.ConstantTimeCompare(r.authHash[:], sum[:]) == 1
+// compositeRoomKey binds the room ID and X-Room-Auth token into the server map key
+// using a null-byte separator so stolen room IDs cannot subscribe to or TOFU-lock
+// another user's room.
+func compositeRoomKey(roomName, roomAuth string) [32]byte {
+	h := sha256.New()
+	_, _ = h.Write([]byte(roomName))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(roomAuth))
+	var out [32]byte
+	h.Sum(out[:0])
+	return out
 }
 
 var (
 	roomsMu sync.Mutex
-	rooms   = make(map[string]*Room)
+	rooms   = make(map[[32]byte]*Room)
 )
 
 var errTooManyRooms = errors.New("too many rooms")
 
-// getOrCreateRoom is used by the SSE endpoint only. When full, it evicts the
-// oldest empty room before failing closed with errTooManyRooms.
-func getOrCreateRoom(name string) (*Room, error) {
+// getOrCreateRoom is used by the authenticated SSE endpoint only. When full, it
+// evicts the oldest empty room before failing closed with errTooManyRooms.
+func getOrCreateRoom(key [32]byte, tag string) (*Room, error) {
 	roomsMu.Lock()
 	defer roomsMu.Unlock()
 
-	if r, ok := rooms[name]; ok {
+	if r, ok := rooms[key]; ok {
 		return r, nil
 	}
 	if len(rooms) >= maxRooms {
-		var evictName string
+		var evictKey [32]byte
+		var evictTag string
+		var hasEvict bool
 		var oldest time.Time
-		for existingName, existingRoom := range rooms {
+		for existingKey, existingRoom := range rooms {
 			existingRoom.mu.Lock()
 			empty := len(existingRoom.clients) == 0
 			lastAct := existingRoom.lastAct
+			existingTag := existingRoom.tag
 			existingRoom.mu.Unlock()
-			if empty && (evictName == "" || lastAct.Before(oldest)) {
-				evictName = existingName
+			if empty && (!hasEvict || lastAct.Before(oldest)) {
+				evictKey = existingKey
+				evictTag = existingTag
+				hasEvict = true
 				oldest = lastAct
 			}
 		}
-		if evictName == "" {
+		if !hasEvict {
 			slog.Warn("room limit reached", "max_rooms", maxRooms)
 			return nil, errTooManyRooms
 		}
-		delete(rooms, evictName)
-		slog.Info("evicted idle room to make space", "room", roomTag(evictName))
+		delete(rooms, evictKey)
+		slog.Info("evicted idle room to make space", "room", evictTag)
 	}
-	r := &Room{clients: make(map[*Client]struct{}), lastAct: time.Now()}
-	rooms[name] = r
-	slog.Info("room created", "room", roomTag(name), "active_rooms", len(rooms))
+	r := &Room{clients: make(map[*Client]struct{}), lastAct: time.Now(), tag: tag}
+	rooms[key] = r
+	slog.Info("room created", "room", tag, "active_rooms", len(rooms))
 	return r, nil
 }
 
 // lookupRoom never creates rooms; /api/send uses it so that POSTing can't be
 // used to exhaust the room table.
-func lookupRoom(name string) *Room {
+func lookupRoom(key [32]byte) *Room {
 	roomsMu.Lock()
 	defer roomsMu.Unlock()
-	return rooms[name]
+	return rooms[key]
 }
 
 func cleanupIdleRooms(ctx context.Context) {

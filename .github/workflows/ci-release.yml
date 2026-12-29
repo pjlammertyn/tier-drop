@@ -71,9 +71,10 @@ jobs:
         if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.ref_type == 'tag'
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
-      - name: Install frontend dependencies & build (Vite)
+      - name: Install frontend dependencies, audit & build (Vite)
         run: |
           npm ci --ignore-scripts
+          npm audit --omit=dev
           npm run build
 
       - name: JavaScript syntax check
@@ -302,7 +303,9 @@ jobs:
           if [ "${{ matrix.goos }}" = "windows" ]; then
             (cd stage && zip -r "../dist/tier-drop-${VERSION}-${{ matrix.goos }}-${{ matrix.goarch }}.zip" .)
           else
-            tar -C stage -czf "dist/tier-drop-${VERSION}-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" .
+            SOURCE_EPOCH="$(git log -1 --format=%ct)"
+            tar --sort=name --mtime="@${SOURCE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+              -C stage -czf "dist/tier-drop-${VERSION}-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz" .
           fi
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4

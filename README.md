@@ -32,18 +32,21 @@ A common scenario is drafting or troubleshooting a **PowerShell script** with an
 
 ## Security & Cryptographic Design
 
-- **Client-side key derivation (PBKDF2-HMAC-SHA256):**
-  - `600,000` iterations with domain-separated salt `tier-drop-v1:<roomName>`.
-  - Outputs **768 bits**: 256 bits become a non-extractable `AES-GCM` key, 256 bits become the opaque base64url `serverRoomId`, and 256 bits become the `X-Room-Auth` token sent in headers (never in URLs).
-  - The server only receives `serverRoomId` and a constant-time-verified SHA-256 hash of `X-Room-Auth` — never the user's room name or password.
-- **Authenticated encryption & replay protection (AES-256-GCM):**
-  - Every CRDT update and file share uses a fresh 96-bit random IV (`crypto.getRandomValues`), a 128-bit authentication tag, and `serverRoomId` bound as Additional Authenticated Data (AAD).
-  - File shares carry an encrypted `sentAt` timestamp (60-second replay window) and are deduplicated against a per-session seen-ID set.
+- **Client-side key derivation (PBKDF2-HMAC-SHA256 + HKDF-SHA256):**
+  - `600,000` iterations with domain-separated salt `tier-drop-v2:<roomName>` derive **256 bits once** (1 SHA-256 PBKDF2 block — equal cost for defender and attacker).
+  - HKDF-SHA256 expands that master secret with distinct `info` labels (`aes-key`, `room-id`, `room-auth`) into a non-extractable `AES-256-GCM` key, an opaque base64url `serverRoomId`, and an `X-Room-Auth` token.
+  - Both `GET /api/events` (via authenticated streaming `fetch`) and `POST /api/send` send **`X-Room-Id`** and **`X-Room-Auth`** strictly in HTTP headers — never in URL query strings or reverse-proxy access logs. The server routes rooms by `SHA-256(serverRoomId || 0x00 || X-Room-Auth)`, preventing unauthenticated ciphertext harvesting and TOFU lock-out.
+- **Authenticated encryption, replay protection & Trojan Source defense:**
+  - Every text snapshot, sync message, and file share uses a fresh 96-bit random IV (`crypto.getRandomValues`), a 128-bit AES-GCM authentication tag, and `serverRoomId` bound as Additional Authenticated Data (AAD).
+  - Initial sync requests carry a random `nonce` echoed by `sync-response` (consumed on first receipt so stale text cannot be replayed to newly joined clients).
+  - Live `text-snapshot` messages carry a unique `id`, per-sender monotonic `seq`, bounded Lamport version `(lamport, senderId)` (resolving concurrent edits cleanly without duplicating lines and rejecting implausible Lamport jumps), and encrypted `sentAt` (5-minute window with visible clock-skew warnings).
+  - File shares carry an encrypted `sentAt` timestamp (5-minute window with visible clock-skew warnings) and are deduplicated against a per-session seen-ID set.
+  - Shared text and filenames strip Unicode BiDi overrides/isolates (Trojan Source) and zero-width characters; stripping hidden characters from text triggers a visible warning toast.
 - **Zero server persistence & minimal browser storage:**
-  - All rooms and message fan-out live strictly in memory over Server-Sent Events (SSE) and `POST /api/send`.
+  - All rooms and message fan-out live strictly in memory over authenticated Server-Sent Events (SSE) and `POST /api/send`.
   - The room password stays in memory only (never stored in `sessionStorage` or `localStorage`). Only the room name is kept in `sessionStorage`; legacy password keys are purged on startup.
 - **Self-hosted dependencies & hardened HTTP:**
-  - `lit`, `@lit-labs/signals`, `yjs`, and `prismjs` are bundled locally into `public/` by **Vite** — zero runtime CDN calls, enabling strict `script-src 'self'; style-src 'self'` CSP and air-gapped/PAW deployments.
+  - `lit`, `@lit-labs/signals`, and `prismjs` are bundled locally into `public/` by **Vite** — zero runtime CDN calls, enabling strict `script-src 'self'; style-src 'self'` CSP and air-gapped/PAW deployments.
   - Enforces `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, `Permissions-Policy`, `Referrer-Policy: no-referrer`, and HSTS on HTTPS requests (direct TLS or trusted reverse proxy).
   - `noListFS` disables directory listings on `./public`.
 - **Safe rendering & file handling:**
@@ -53,13 +56,40 @@ A common scenario is drafting or troubleshooting a **PowerShell script** with an
   - Per-IP token-bucket rate limiters (with IPv6 `/64` collapsing and trusted-proxy `X-Forwarded-For` handling), bounded tracked-IP table (fail-closed when full), upload concurrency semaphore, strict JSON compaction/framing, and eviction of slow SSE clients.
 - **Zero-knowledge structured logging (`log/slog`):**
   - Request bodies, relayed payloads, and raw query strings are never logged.
-  - Room IDs are truncated to an 8-character prefix (`roomTag`), and untrusted header/path values are sanitized against control-character/log injection.
+  - Room IDs are sent via `X-Room-Id` (never in URL query strings), truncated to an 8-character prefix (`roomTag`) in server logs, and untrusted header/path values are sanitized against control-character/log injection.
+
+---
+
+## Threat Model
+
+### Protected Assets
+- Plaintext snippets, scripts (e.g., PowerShell), and files transferred between Tier 0, Tier 1, and Tier 2.
+- Room name, shared password, and derived AES-256-GCM encryption key.
+- Browser session integrity against XSS, Trojan Source (BiDi/zero-width spoofing), and unsafe file downloads.
+
+### In-Scope Adversaries & Mitigations
+| Adversary | Mitigation |
+| :--- | :--- |
+| **Passive network eavesdropper** | TLS/HTTPS required outside loopback; AES-256-GCM end-to-end encryption inside the browser. |
+| **Reverse-proxy / access-log reader** | `X-Room-Id` and `X-Room-Auth` travel strictly in HTTP headers (no room IDs in URL query strings); server logs only 8-char `roomTag` prefixes. |
+| **Passive or post-hoc relay server inspection** | Zero disk persistence, password kept in memory only, opaque ciphertext routing, composite room key `SHA-256(roomId \|\| 0x00 \|\| roomAuth)`. |
+| **Unauthenticated external attacker** | Origin/CORS checks, `X-Room-Auth` required on both SSE and POST, constant-length validation, no TOFU room-locking, per-IP rate limiting (with IPv6 `/64` collapsing), slow-client byte caps. |
+| **Malicious relay replaying/flooding frames** | Nonce-bound `sync-request`/`sync-response`, per-sender `seq` + `id` dedup, 5-minute `sentAt` window with visible clock-skew warnings, streaming SSE buffer cap. |
+| **Compromised lower-tier peer holding room secret** | Bounded Lamport jumps (`MAX_LAMPORT_JUMP`, `MAX_LAMPORT_VALUE`) prevent pad-freeze DoS; `sync-request` reply coalescing prevents amplification; strict MIME rewriting (`application/octet-stream`), filename sanitization, and BiDi/zero-width stripping with alerts. |
+
+### Out-of-Scope Trust Boundaries
+- **Active server / origin compromise:** Because browsers execute JavaScript served by the relay origin, an attacker with write access to the server binary, container, or TLS proxy can serve tampered client JS to steal plaintext or keys. *Mitigation:* Host the relay in a trusted management tier and verify signed container digests (`cosign`) before deploying.
+- **Compromised Tier 0 / PAW endpoint or malicious browser extension:** Once plaintext is decrypted or pasted on the destination device, endpoint security controls own its protection.
+- **Traffic analysis (timing and payload size):** The relay observes connection timing, client IPs, and approximate encrypted frame sizes.
+- **Low-entropy user-chosen room credentials:** Always use the built-in CSPRNG **Generate** buttons (128-bit room name, 144-bit password) when transferring sensitive scripts.
+
+See [SECURITY.md](SECURITY.md) for vulnerability reporting instructions.
 
 ---
 
 ## Features
 
-- **Real-time shared text pad:** Conflict-free collaborative editing powered by Yjs CRDTs with word wrap, line numbers, cursor stats, maximize view (`Esc` to restore), Tab indentation, and copy button.
+- **Real-time shared text pad:** Explicit Lamport-versioned snapshots (converging concurrent edits without duplicating lines, fitting ~190 KB of raw text under the `256 KiB` limit with visible error toasts) plus word wrap, line numbers, cursor stats, maximize view (`Esc` to restore), Tab indentation, and copy button.
 - **Automatic syntax highlighting:** Fast, linear-time language detection (PowerShell, Go, HTML/XML, JSON, Python, CSS, TypeScript, Bash, Markdown, JavaScript) with Prism tokenization and a safe built-in fallback highlighter.
 - **Ephemeral file sharing:** Drag-and-drop or browse to share files up to **10 MB** raw (`20 MiB` encrypted body), optional browser notifications (requested only after user gesture), in-app toast banners, and automatic **5-minute** expiration.
 - **High-entropy generators:** Built-in CSPRNG generators for 22-character room names (128-bit) and 24-character passwords (144-bit).
@@ -121,7 +151,7 @@ All environment variables are optional:
 | Limit | Value |
 | :--- | :--- |
 | Max raw file size | `10 MB` (`20 MiB` encrypted HTTP body) |
-| Max text CRDT body size | `256 KiB` |
+| Max text message body size | `256 KiB` (~`190 KB` raw UTF-8 text) |
 | Text send rate limit | `120` requests/second per client key |
 | File send rate limit | `1` file per `20` seconds per client key |
 | SSE connection rate limit | `10` connections/minute per client key |
@@ -145,7 +175,7 @@ All environment variables are optional:
 ├── security.go             # Trusted proxy IP resolution, CORS/origin checks, CSP, noListFS
 ├── handlers.go             # GET /api/events (SSE) and POST /api/send handlers
 ├── *_test.go               # Zero-dependency Go unit and HTTP integration tests
-├── frontend/               # Vite source (constants, state, encoding, crypto, highlight, templates, app, prism, style)
+├── frontend/               # Vite source (constants, state, encoding, crypto, highlight, templates, sse, app, prism, style)
 ├── public/                 # Generated Vite production build output (gitignored, served by Go)
 ├── package.json            # Frontend dependencies and Vite build scripts
 ├── vite.config.js          # Vite configuration (builds frontend/ -> public/, proxies /api in dev)

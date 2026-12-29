@@ -19,6 +19,7 @@ describe('Static web assets and CSP alignment', () => {
       'frontend/src/crypto.js',
       'frontend/src/highlight.js',
       'frontend/src/templates.js',
+      'frontend/src/sse.js',
       'frontend/src/app.js',
       'frontend/src/style.css',
       'frontend/src/prism-init.js',
@@ -57,6 +58,8 @@ describe('Static web assets and CSP alignment', () => {
       assert.doesNotMatch(content, /from\s+['"]https?:\/\//i, `frontend/src/${file} must not import from external URLs`);
       assert.doesNotMatch(content, /\bstyle="/i, `frontend/src/${file} must not contain inline style attributes`);
     }
+    const pkg = JSON.parse(read('package.json'));
+    assert.equal(pkg.dependencies.yjs, undefined, 'yjs dependency should be removed');
     const prismJs = read('frontend/src/prism.js');
     const securityGo = read('security.go');
     const dockerfile = read('Dockerfile');
@@ -78,9 +81,10 @@ describe('Static web assets and CSP alignment', () => {
 
   it('documents Tier 0, Tier 1, Tier 2 and all env vars in README.md', () => {
     const readme = read('README.md');
-    for (const token of ['Tier 0', 'Tier 1', 'Tier 2', 'PAW', 'PowerShell', 'Vite', 'ADDR', 'ALLOWED_ORIGINS', 'TRUSTED_PROXIES', 'LOG_LEVEL', 'LOG_FORMAT']) {
+    for (const token of ['Tier 0', 'Tier 1', 'Tier 2', 'PAW', 'PowerShell', 'Vite', 'ADDR', 'ALLOWED_ORIGINS', 'TRUSTED_PROXIES', 'LOG_LEVEL', 'LOG_FORMAT', 'Threat Model', 'X-Room-Id']) {
       assert.ok(readme.includes(token), `README.md missing expected content: ${token}`);
     }
+    assert.ok(fs.statSync(path.join(root, 'SECURITY.md')).size > 0, 'SECURITY.md must exist and be non-empty');
   });
 
   it('ships a self-contained accessible static site under website/ for GitHub Pages', () => {

@@ -1,4 +1,4 @@
-import { SAFE_DATA_URL_HEADER_RE } from './constants.js';
+import { SAFE_DATA_URL_HEADER_RE, DANGEROUS_INVISIBLE_RE } from './constants.js';
 
 export function isSafeDataUrl(url) {
   if (typeof url !== 'string' || !url.startsWith('data:')) return false;
@@ -69,16 +69,29 @@ export function isValidFileRecord(f) {
 
 export function sanitizeDownloadName(name) {
   const cleaned = String(name || 'download')
-    .replace(/[\\/:*?"<>|\x00-\x1f\x7f\u202A-\u202E\u2066-\u2069]/g, '_')
+    .replace(DANGEROUS_INVISIBLE_RE, '_')
+    .replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, '_')
     .replace(/^[.\s]+/, '');
   return cleaned || 'download';
 }
 
-export function sanitizeSharedText(input) {
-  if (typeof input !== 'string') return '';
-  return input
+export function inspectAndSanitizeSharedText(input) {
+  if (typeof input !== 'string') {
+    return { text: '', strippedInvisibleCount: 0 };
+  }
+  let strippedInvisibleCount = 0;
+  const withoutInvisible = input.replace(DANGEROUS_INVISIBLE_RE, () => {
+    strippedInvisibleCount++;
+    return '';
+  });
+  const text = withoutInvisible
     .replace(/\r\n?/g, '\n')
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
+  return { text, strippedInvisibleCount };
+}
+
+export function sanitizeSharedText(input) {
+  return inspectAndSanitizeSharedText(input).text;
 }
 
 export function escapeHtml(str) {

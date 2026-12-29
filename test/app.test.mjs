@@ -1,6 +1,6 @@
 import { describe, it, before, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadApp, resetEnv, envState, createMockNode } from './helpers/env.mjs';
+import { loadApp, resetEnv, envState, createMockNode, createMockSSEResponse } from './helpers/env.mjs';
 
 let app;
 let purgeLegacyCredentials;
@@ -25,15 +25,7 @@ beforeEach(() => {
 afterEach(() => {
   while (activeInstances.length > 0) {
     const inst = activeInstances.pop();
-    inst.clearEphemeralFiles();
     inst.disconnectedCallback();
-    if (inst.eventSource) {
-      inst.eventSource.close();
-      inst.eventSource = null;
-    }
-    if (inst.ydoc) {
-      inst.ydoc.destroy();
-    }
   }
 });
 
@@ -110,7 +102,7 @@ describe('TierDropApp workflows', () => {
     assert.equal(app.sharedFiles.get().length, app.MAX_SHARED_FILES);
   });
 
-  it('validates joinRoom inputs and completes encrypted SSE join/CRDT/file flow', async () => {
+  it('validates joinRoom inputs and completes authenticated SSE join/snapshot/sync/file flow', async () => {
     const inst = createAppInstance();
 
     await inst.joinRoom(null);
@@ -126,40 +118,89 @@ describe('TierDropApp workflows', () => {
     await inst.joinRoom(null);
     assert.equal(envState.alerts.length, 3);
 
+    let sseHandle = null;
+    envState.fetchHandler = async (url, init) => {
+      if (url === '/api/events') {
+        sseHandle = createMockSSEResponse(init.signal);
+        return sseHandle.response;
+      }
+      return { ok: true, status: 200 };
+    };
+
     app.roomName.set('validRoom123');
     app.roomPass.set('secret-pass-1234');
     await inst.joinRoom(null);
+    await new Promise((r) => setTimeout(r, 30));
+
     assert.equal(app.isJoined.get(), true);
     assert.equal(sessionStorage.getItem('pd_pass'), null);
-    assert.equal(envState.eventSources.length, 1);
-    const es = envState.eventSources[0];
-    assert.ok(es.url.startsWith('/api/events?room='));
-    assert.ok(!es.url.includes('validRoom123'));
-
-    es.onopen();
     assert.equal(app.connStatus.get(), 'Connected');
+
+    const sseCall = envState.fetches.find((f) => f.url === '/api/events');
+    assert.ok(sseCall, 'expected authenticated fetch to /api/events with no query string');
+    assert.equal(sseCall.init.headers['X-Room-Id'], inst.serverRoomId);
+    assert.equal(sseCall.init.headers['X-Room-Auth'], inst.roomAuthToken);
+
+    const sendCall = envState.fetches.find((f) => f.url === '/api/send');
+    assert.ok(sendCall, 'expected initial sync-request POST to /api/send with no query string');
+    assert.equal(sendCall.init.headers['X-Room-Id'], inst.serverRoomId);
+    assert.equal(sendCall.init.headers['X-Room-Auth'], inst.roomAuthToken);
+
+    // Encrypted text-snapshot updates currentText.
+    const snapMsg = await inst.encryptPayload({
+      type: 'text-snapshot',
+      id: 'snap-id-0001',
+      senderId: 'peer-sender-1',
+      seq: 1,
+      lamport: 1,
+      sentAt: Date.now(),
+      text: 'hello from peer'
+    });
+    sseHandle.push(`data: ${JSON.stringify(snapMsg)}\n\n`);
     await new Promise((r) => setTimeout(r, 20));
-    assert.equal(envState.fetches.length, 1);
-    assert.ok(envState.fetches[0].url.startsWith('/api/send?room='));
-    assert.equal(envState.fetches[0].init.headers['X-Room-Auth'], inst.roomAuthToken);
+    assert.equal(inst.currentText, 'hello from peer');
 
-    // Encrypted crdt-update updates the Yjs document.
-    const crdtMsg = await inst.encryptPayload({
-      type: 'crdt-update',
-      update: app.bytesToBase64(new TextEncoder().encode('hello from peer'))
+    // Replayed sync-response with wrong nonce is rejected.
+    const badSyncResp = await inst.encryptPayload({
+      type: 'sync-response',
+      nonce: 'wrong-nonce-123456',
+      senderId: 'peer-sender-1',
+      lamport: 99,
+      authorId: 'peer-sender-1',
+      sentAt: Date.now(),
+      text: 'stale replay'
     });
-    await es.onmessage({ data: JSON.stringify(crdtMsg) });
-    assert.equal(inst.ytext.toString(), 'hello from peer');
+    await inst.handleIncomingMessage(JSON.stringify(badSyncResp));
+    assert.equal(inst.currentText, 'hello from peer');
 
-    // Encrypted sync-step2 updates the Yjs document.
-    const step2Msg = await inst.encryptPayload({
-      type: 'sync-step2',
-      update: app.bytesToBase64(new TextEncoder().encode('synced text'))
+    // Valid sync-response with matching nonce applies once, then rejects replay.
+    const validNonce = inst.pendingSyncNonce;
+    assert.ok(validNonce);
+    const goodSyncResp = await inst.encryptPayload({
+      type: 'sync-response',
+      nonce: validNonce,
+      senderId: 'peer-sender-2',
+      lamport: 2,
+      authorId: 'peer-sender-2',
+      sentAt: Date.now(),
+      text: 'synced text'
     });
-    await es.onmessage({ data: JSON.stringify(step2Msg) });
-    assert.equal(inst.ytext.toString(), 'synced text');
+    await inst.handleIncomingMessage(JSON.stringify(goodSyncResp));
+    assert.equal(inst.currentText, 'synced text');
 
-    // Stale replayed file-share event is rejected.
+    const replaySyncResp = await inst.encryptPayload({
+      type: 'sync-response',
+      nonce: validNonce,
+      senderId: 'peer-sender-2',
+      lamport: 50,
+      authorId: 'peer-sender-2',
+      sentAt: Date.now(),
+      text: 'replayed sync text'
+    });
+    await inst.handleIncomingMessage(JSON.stringify(replaySyncResp));
+    assert.equal(inst.currentText, 'synced text');
+
+    // Stale replayed file-share event (>5m skew) is rejected WITH visible warning toast.
     const staleFileMsg = await inst.encryptPayload({
       type: 'file-share',
       sentAt: Date.now() - app.FILE_REPLAY_WINDOW_MS - 5000,
@@ -171,45 +212,274 @@ describe('TierDropApp workflows', () => {
         dataUrl: 'data:text/plain;base64,SGVsbG8='
       }
     });
-    await es.onmessage({ data: JSON.stringify(staleFileMsg) });
+    await inst.handleIncomingMessage(JSON.stringify(staleFileMsg));
     assert.equal(app.sharedFiles.get().length, 0);
+    assert.equal(app.statusToast.get().level, 'warning');
+    assert.match(app.statusToast.get().title, /clock skew/i);
 
-    // Fresh encrypted incoming file-share event adds the ephemeral file.
-    const encryptedFileMsg = await inst.encryptPayload({
+    // Moderate clock skew (90s — previously dropped at 60s) now succeeds.
+    const skewedFileMsg = await inst.encryptPayload({
       type: 'file-share',
-      sentAt: Date.now(),
+      sentAt: Date.now() - 90 * 1000,
       file: {
-        id: 'incoming-1',
-        name: 'report.txt',
+        id: 'incoming-90s',
+        name: 'report90.txt',
         size: '0.5 KB',
-        time: '12:01:00',
+        time: '12:00:30',
         dataUrl: 'data:text/plain;base64,SGVsbG8='
       }
     });
-    await es.onmessage({ data: JSON.stringify(encryptedFileMsg) });
+    await inst.handleIncomingMessage(JSON.stringify(skewedFileMsg));
     assert.equal(app.sharedFiles.get().length, 1);
-    assert.equal(app.sharedFiles.get()[0].name, 'report.txt');
+    assert.equal(app.sharedFiles.get()[0].name, 'report90.txt');
 
     inst.leaveRoom();
-    assert.equal(es.closed, true);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(sseHandle.isAborted(), true);
     assert.equal(app.isJoined.get(), false);
     assert.equal(app.roomName.get(), '');
     assert.equal(app.roomPass.get(), '');
     assert.equal(inst.roomAuthToken, null);
+    assert.equal(inst.currentText, '');
     assert.equal(sessionStorage.getItem('pd_room'), null);
     assert.equal(sessionStorage.getItem('pd_pass'), null);
   });
 
-  it('handles sendEncryptedPayload size limits, retries, and 429 file alerts', async () => {
+  it('converges concurrent edits on the same line without duplicating text', async () => {
+    const peerA = createAppInstance();
+    const peerB = createAppInstance();
+    const secrets = await peerA.deriveKey('shared-secret-1234', 'concurrentRoom');
+    for (const peer of [peerA, peerB]) {
+      peer.cryptoKey = secrets.cryptoKey;
+      peer.serverRoomId = secrets.serverRoomId;
+      peer.roomAuthToken = secrets.roomAuthToken;
+      peer.isReady = true;
+    }
+    peerA.clientId = 'peer-aaa-0001';
+    peerB.clientId = 'peer-bbb-0002';
+
+    const sentFrames = [];
+    envState.fetchHandler = async (_url, init) => {
+      sentFrames.push(init.body);
+      return { ok: true, status: 200 };
+    };
+
+    const taA = createMockNode(1, 'TEXTAREA');
+    taA.value = 'Remove-Item C:\\temp\\a.log';
+    const taB = createMockNode(1, 'TEXTAREA');
+    taB.value = 'Remove-Item C:\\temp\\b.log';
+
+    peerA.handleTextEdit({ target: taA });
+    peerB.handleTextEdit({ target: taB });
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(sentFrames.length, 2);
+
+    // Cross-deliver both concurrent snapshots.
+    await peerA.handleIncomingMessage(sentFrames[1]);
+    await peerB.handleIncomingMessage(sentFrames[0]);
+
+    assert.equal(peerA.currentText, 'Remove-Item C:\\temp\\b.log');
+    assert.equal(peerB.currentText, 'Remove-Item C:\\temp\\b.log');
+    assert.equal(peerA.currentText.split('\n').length, 1);
+    assert.equal(peerB.currentText.split('\n').length, 1);
+  });
+
+  it('rejects replayed text snapshots (duplicate id, old seq, and stale sentAt)', async () => {
+    const inst = createAppInstance();
+    const { cryptoKey, serverRoomId, roomAuthToken } = await inst.deriveKey('replay-pass-1234', 'replayRoom1');
+    inst.cryptoKey = cryptoKey;
+    inst.serverRoomId = serverRoomId;
+    inst.roomAuthToken = roomAuthToken;
+
+    const first = await inst.encryptPayload({
+      type: 'text-snapshot',
+      id: 'txt-id-0001',
+      senderId: 'sender-alpha-1',
+      seq: 2,
+      lamport: 2,
+      sentAt: Date.now(),
+      text: 'version 2'
+    });
+    await inst.handleIncomingMessage(JSON.stringify(first));
+    assert.equal(inst.currentText, 'version 2');
+
+    // Duplicate message ID rejected.
+    const dupId = await inst.encryptPayload({
+      type: 'text-snapshot',
+      id: 'txt-id-0001',
+      senderId: 'sender-alpha-1',
+      seq: 3,
+      lamport: 3,
+      sentAt: Date.now(),
+      text: 'version 3 dup'
+    });
+    await inst.handleIncomingMessage(JSON.stringify(dupId));
+    assert.equal(inst.currentText, 'version 2');
+
+    // Non-increasing seq rejected.
+    const oldSeq = await inst.encryptPayload({
+      type: 'text-snapshot',
+      id: 'txt-id-0002',
+      senderId: 'sender-alpha-1',
+      seq: 1,
+      lamport: 99,
+      sentAt: Date.now(),
+      text: 'old seq attack'
+    });
+    await inst.handleIncomingMessage(JSON.stringify(oldSeq));
+    assert.equal(inst.currentText, 'version 2');
+
+    // Stale sentAt rejected with clock-skew warning toast.
+    const staleText = await inst.encryptPayload({
+      type: 'text-snapshot',
+      id: 'txt-id-0003',
+      senderId: 'sender-alpha-1',
+      seq: 5,
+      lamport: 100,
+      sentAt: Date.now() - app.TEXT_REPLAY_WINDOW_MS - 5000,
+      text: 'replayed old text'
+    });
+    await inst.handleIncomingMessage(JSON.stringify(staleText));
+    assert.equal(inst.currentText, 'version 2');
+    assert.equal(app.statusToast.get().level, 'warning');
+    assert.match(app.statusToast.get().title, /clock skew/i);
+  });
+
+  it('defends against adversarial in-room peers (Lamport freeze, malicious files, sync flood)', async () => {
+    const inst = createAppInstance();
+    const { cryptoKey, serverRoomId, roomAuthToken } = await inst.deriveKey('adv-peer-pass-1234', 'adversarialRoom');
+    inst.cryptoKey = cryptoKey;
+    inst.serverRoomId = serverRoomId;
+    inst.roomAuthToken = roomAuthToken;
+    inst.isReady = true;
+    inst.currentText = 'safe baseline';
+    inst.textLamport = 1;
+    inst.textAuthorId = inst.clientId;
+
+    // 1. Lamport MAX_SAFE_INTEGER and excessive jump snapshots are rejected.
+    const maxSafeSnap = await inst.encryptPayload({
+      type: 'text-snapshot',
+      id: 'adv-snap-max',
+      senderId: 'evil-peer-0001',
+      seq: 1,
+      lamport: Number.MAX_SAFE_INTEGER,
+      sentAt: Date.now(),
+      text: 'freeze attack'
+    });
+    await inst.handleIncomingMessage(JSON.stringify(maxSafeSnap));
+    assert.equal(inst.currentText, 'safe baseline');
+    assert.equal(inst.textLamport, 1);
+
+    const jumpSnap = await inst.encryptPayload({
+      type: 'text-snapshot',
+      id: 'adv-snap-jump',
+      senderId: 'evil-peer-0001',
+      seq: 2,
+      lamport: inst.textLamport + app.MAX_LAMPORT_JUMP + 1,
+      sentAt: Date.now(),
+      text: 'jump attack'
+    });
+    await inst.handleIncomingMessage(JSON.stringify(jumpSnap));
+    assert.equal(inst.currentText, 'safe baseline');
+    assert.equal(inst.textLamport, 1);
+
+    // Honest local edit still increments Lamport and sends normally.
+    const ta = createMockNode(1, 'TEXTAREA');
+    ta.value = 'honest edit after attack';
+    inst.handleTextEdit({ target: ta });
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(inst.currentText, 'honest edit after attack');
+    assert.equal(inst.textLamport, 2);
+
+    // 2. Malicious sync-response with MAX_SAFE_INTEGER lamport is rejected.
+    inst.pendingSyncNonce = 'valid-sync-nonce-123456';
+    const maxSafeSync = await inst.encryptPayload({
+      type: 'sync-response',
+      nonce: 'valid-sync-nonce-123456',
+      senderId: 'evil-peer-0001',
+      lamport: Number.MAX_SAFE_INTEGER,
+      authorId: 'evil-peer-0001',
+      sentAt: Date.now(),
+      text: 'sync freeze attack'
+    });
+    await inst.handleIncomingMessage(JSON.stringify(maxSafeSync));
+    assert.equal(inst.currentText, 'honest edit after attack');
+    assert.equal(inst.textLamport, 2);
+
+    // 3. Malicious file-share records are rejected or sanitized safely.
+    const jsFile = await inst.encryptPayload({
+      type: 'file-share',
+      sentAt: Date.now(),
+      file: {
+        id: 'evil-file-1',
+        name: 'payload.html',
+        size: '1 KB',
+        time: '12:00:00',
+        dataUrl: 'javascript:alert(1)'
+      }
+    });
+    const longNameFile = await inst.encryptPayload({
+      type: 'file-share',
+      sentAt: Date.now(),
+      file: {
+        id: 'evil-file-2',
+        name: 'a'.repeat(300),
+        size: '1 KB',
+        time: '12:00:00',
+        dataUrl: 'data:text/plain;base64,SGVsbG8='
+      }
+    });
+    const bidiFile = await inst.encryptPayload({
+      type: 'file-share',
+      sentAt: Date.now(),
+      file: {
+        id: 'bidi-file-3',
+        name: '\u202Egpj.exe',
+        size: '1 KB',
+        time: '12:00:00',
+        dataUrl: 'data:text/html;base64,PGI+eDwvYj4='
+      }
+    });
+    await inst.handleIncomingMessage(JSON.stringify(jsFile));
+    await inst.handleIncomingMessage(JSON.stringify(longNameFile));
+    assert.equal(app.sharedFiles.get().length, 0);
+    await inst.handleIncomingMessage(JSON.stringify(bidiFile));
+    assert.equal(app.sharedFiles.get().length, 1);
+    assert.equal(app.sharedFiles.get()[0].name, '_gpj.exe');
+    assert.equal(app.sharedFiles.get()[0].dataUrl, 'data:application/octet-stream;base64,PGI+eDwvYj4=');
+
+    // 4. Rapid sync-request flood coalesces into a single reply timer (no amplification).
+    envState.fetches.length = 0;
+    for (let i = 0; i < 5; i++) {
+      const req = await inst.encryptPayload({
+        type: 'sync-request',
+        nonce: `flood-nonce-000000${i}`,
+        senderId: 'evil-peer-0002',
+        sentAt: Date.now()
+      });
+      await inst.handleIncomingMessage(JSON.stringify(req));
+    }
+    await new Promise((r) => setTimeout(r, 380));
+    assert.equal(envState.fetches.length, 1);
+  });
+
+  it('handles sendEncryptedPayload size limits (single-base64 capacity), error toasts, retries, and 429 file alerts', async () => {
     const inst = createAppInstance();
     const { cryptoKey, serverRoomId, roomAuthToken } = await inst.deriveKey('pass-for-send-1234', 'sendRoom12');
     inst.cryptoKey = cryptoKey;
     inst.serverRoomId = serverRoomId;
     inst.roomAuthToken = roomAuthToken;
 
+    // 170 KB plain text now fits within 256 KiB (no double-base64 overhead).
+    const fits170k = await inst.sendEncryptedPayload({ type: 'text-snapshot', text: 'x'.repeat(170 * 1024) }, 0, false);
+    assert.equal(fits170k, true);
+
+    envState.fetches.length = 0;
     const tooLarge = await inst.sendEncryptedPayload({ data: 'x'.repeat(300 * 1024) }, 0, false);
     assert.equal(tooLarge, false);
     assert.equal(envState.fetches.length, 0);
+    assert.equal(app.statusToast.get().level, 'error');
+    assert.match(app.statusToast.get().title, /too large/i);
 
     let attempts = 0;
     envState.fetchHandler = async () => {
@@ -217,7 +487,7 @@ describe('TierDropApp workflows', () => {
       if (attempts === 1) return { ok: false, status: 429 };
       return { ok: true, status: 200 };
     };
-    const sent = await inst.sendEncryptedPayload({ type: 'crdt-update', update: 'AA==' }, 1, false);
+    const sent = await inst.sendEncryptedPayload({ type: 'text-snapshot', text: 'ok' }, 1, false);
     assert.equal(sent, true);
     assert.equal(attempts, 2);
 
@@ -227,7 +497,7 @@ describe('TierDropApp workflows', () => {
     assert.equal(envState.alerts.length, 1);
   });
 
-  it('handles editor UI controls, scroll sync, Tab, Paste, and renders both views', async () => {
+  it('strips BiDi/zero-width chars on paste with warning toast and handles editor UI controls', async () => {
     const inst = createAppInstance();
 
     // Render returns template object for both join and workspace views.
@@ -267,7 +537,7 @@ describe('TierDropApp workflows', () => {
     assert.equal(pre.scrollLeft, 12);
     assert.equal(gutter.scrollTop, 40);
 
-    // Tab and Paste editing.
+    // Tab and Paste editing with BiDi + zero-width stripping warning.
     const ta = createMockNode(1, 'TEXTAREA');
     ta.value = 'ab';
     ta.selectionStart = 1;
@@ -282,9 +552,11 @@ describe('TierDropApp workflows', () => {
     inst.handlePaste({
       target: ta,
       preventDefault() { pastePrevented = true; },
-      clipboardData: { getData: () => 'X\r\n\x00Y' }
+      clipboardData: { getData: () => 'X\r\n\u202E\u200B\x00Y' }
     });
     assert.equal(pastePrevented, true);
     assert.equal(ta.value, 'a\tX\nYb');
+    assert.equal(app.statusToast.get().level, 'warning');
+    assert.match(app.statusToast.get().title, /hidden characters/i);
   });
 });

@@ -7,6 +7,7 @@ function getCrypto() {
 export async function deriveRoomSecrets(password, salt) {
   const cryptoApi = getCrypto();
   const enc = new TextEncoder();
+  const pbkdfSalt = enc.encode(`tier-drop-v2:${salt}`);
   const keyMaterial = await cryptoApi.subtle.importKey(
     'raw',
     enc.encode(password),
@@ -14,28 +15,59 @@ export async function deriveRoomSecrets(password, salt) {
     false,
     ['deriveBits']
   );
-  const derivedBits = await cryptoApi.subtle.deriveBits(
+  // Derive 256 bits once (1 PBKDF2-SHA256 block) so defender and attacker pay
+  // equal work, then expand domain-separated subkeys via HKDF-SHA256.
+  const masterBits = await cryptoApi.subtle.deriveBits(
     {
       name: 'PBKDF2',
-      salt: enc.encode(`tier-drop-v1:${salt}`),
+      salt: pbkdfSalt,
       iterations: 600000,
       hash: 'SHA-256'
     },
     keyMaterial,
-    768
+    256
   );
-  const keyBytes = new Uint8Array(derivedBits, 0, 32);
-  const roomBytes = new Uint8Array(derivedBits, 32, 32);
-  const authBytes = new Uint8Array(derivedBits, 64, 32);
-  const cryptoKey = await cryptoApi.subtle.importKey(
+  const hkdfKey = await cryptoApi.subtle.importKey(
     'raw',
-    keyBytes,
+    masterBits,
+    { name: 'HKDF' },
+    false,
+    ['deriveKey', 'deriveBits']
+  );
+  const cryptoKey = await cryptoApi.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: pbkdfSalt,
+      info: enc.encode('tier-drop-v2:aes-key')
+    },
+    hkdfKey,
     { name: 'AES-GCM', length: 256 },
     false,
     ['encrypt', 'decrypt']
   );
-  const serverRoomId = toBase64Url(roomBytes);
-  const roomAuthToken = toBase64Url(authBytes);
+  const roomBits = await cryptoApi.subtle.deriveBits(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: pbkdfSalt,
+      info: enc.encode('tier-drop-v2:room-id')
+    },
+    hkdfKey,
+    256
+  );
+  const authBits = await cryptoApi.subtle.deriveBits(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: pbkdfSalt,
+      info: enc.encode('tier-drop-v2:room-auth')
+    },
+    hkdfKey,
+    256
+  );
+  const serverRoomId = toBase64Url(new Uint8Array(roomBits));
+  const roomAuthToken = toBase64Url(new Uint8Array(authBits));
   return { cryptoKey, serverRoomId, roomAuthToken };
 }
 

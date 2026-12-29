@@ -1,16 +1,22 @@
 import './prism.js';
 import { LitElement } from 'lit';
 import { SignalWatcher } from '@lit-labs/signals';
-import * as Y from 'yjs';
 
 import {
   MAX_FILE_SIZE_BYTES,
   FILE_RATE_LIMIT_MS,
   FILE_TTL_MS,
   FILE_REPLAY_WINDOW_MS,
+  TEXT_REPLAY_WINDOW_MS,
   MIN_PASSWORD_LENGTH,
   MAX_SHARED_FILES,
   MAX_SEEN_FILE_IDS,
+  MAX_SEEN_TEXT_IDS,
+  MAX_TRACKED_SENDERS,
+  MAX_TEXT_BODY_BYTES,
+  MAX_FILE_BODY_BYTES,
+  MAX_LAMPORT_JUMP,
+  MAX_LAMPORT_VALUE,
   ROOM_NAME_RE
 } from './constants.js';
 import {
@@ -23,6 +29,7 @@ import {
   showPass,
   showJoinedPass,
   fileToast,
+  statusToast,
   showStartupNotifPrompt
 } from './state.js';
 import {
@@ -32,6 +39,7 @@ import {
   base64ToBytes,
   isValidFileRecord,
   sanitizeDownloadName,
+  inspectAndSanitizeSharedText,
   sanitizeSharedText,
   escapeHtml
 } from './encoding.js';
@@ -41,6 +49,7 @@ import {
   decryptJsonPayload,
   generateRandomBase64Url
 } from './crypto.js';
+import { openAuthenticatedSSE } from './sse.js';
 import {
   detectLanguage,
   buildSafeTokenClassName,
@@ -53,6 +62,10 @@ import {
   formatDisplayLang
 } from './highlight.js';
 import { renderApp } from './templates.js';
+
+function isValidIdString(val, minLen = 8, maxLen = 64) {
+  return typeof val === 'string' && val.length >= minLen && val.length <= maxLen;
+}
 
 class TierDropApp extends SignalWatcher(LitElement) {
   // Use Light DOM so style.css applies cleanly everywhere
@@ -70,7 +83,7 @@ class TierDropApp extends SignalWatcher(LitElement) {
 
   constructor() {
     super();
-    this.eventSource = null;
+    this.sseClient = null;
     this.cryptoKey = null;
     this.serverRoomId = null;
     this.roomAuthToken = null;
@@ -78,8 +91,11 @@ class TierDropApp extends SignalWatcher(LitElement) {
     this.fileTimers = new Map();
     this.localFileIds = new Set();
     this.seenFileIds = new Set();
-    this.syncStep2Timer = null;
+    this.seenTextIds = new Set();
+    this.senderLastSeq = new Map();
+    this.syncReplyTimer = null;
     this.toastTimer = null;
+    this.statusToastTimer = null;
 
     this.selectedLang = localStorage.getItem('pd_lang') || 'auto';
     this.isWrap = localStorage.getItem('pd_wrap') === 'true';
@@ -89,12 +105,47 @@ class TierDropApp extends SignalWatcher(LitElement) {
     this.detectedLang = 'javascript';
     this._editorReady = false;
 
-    // Yjs CRDT Document setup
-    this.initYDoc();
+    this.resetSyncState();
 
     if (roomName.get() && roomPass.get()) {
       this.joinRoom(null);
     }
+  }
+
+  showStatusToast(level, title, message, durationMs = 6000) {
+    if (this.statusToastTimer) {
+      clearTimeout(this.statusToastTimer);
+      this.statusToastTimer = null;
+    }
+    statusToast.set({ level, title, message });
+    if (durationMs > 0) {
+      this.statusToastTimer = setTimeout(() => {
+        this.statusToastTimer = null;
+        statusToast.set(null);
+      }, durationMs);
+    }
+  }
+
+  clearStatusToast() {
+    if (this.statusToastTimer) {
+      clearTimeout(this.statusToastTimer);
+      this.statusToastTimer = null;
+    }
+    statusToast.set(null);
+  }
+
+  warnClockSkew(label, skewMs, windowMs, throttle = false) {
+    const now = Date.now();
+    if (throttle && now - this.lastSkewWarnAt < 10000) return;
+    if (throttle) this.lastSkewWarnAt = now;
+    const skewSec = Math.round(skewMs / 1000);
+    const maxSec = Math.round(windowMs / 1000);
+    this.showStatusToast(
+      'warning',
+      `${label} rejected (clock skew)`,
+      `Clocks differ by ~${skewSec}s (max ${maxSec}s). Check system time.`,
+      8000
+    );
   }
 
   clearEphemeralFiles() {
@@ -113,6 +164,45 @@ class TierDropApp extends SignalWatcher(LitElement) {
     }
     fileToast.set(null);
     sharedFiles.set([]);
+  }
+
+  resetSyncState() {
+    if (this.syncReplyTimer) {
+      clearTimeout(this.syncReplyTimer);
+      this.syncReplyTimer = null;
+    }
+    this.currentText = '';
+    this.textLamport = 0;
+    this.textAuthorId = '';
+    this.localSeq = 0;
+    this.clientId = generateRandomBase64Url(12);
+    this.pendingSyncNonce = null;
+    this.pendingSyncReplyNonce = null;
+    this.lastSkewWarnAt = 0;
+    this.seenTextIds = new Set();
+    this.senderLastSeq = new Map();
+    this.seenFileIds = new Set();
+    this.clearEphemeralFiles();
+    this.clearStatusToast();
+  }
+
+  recordSeenTextId(id) {
+    this.seenTextIds.add(id);
+    if (this.seenTextIds.size > MAX_SEEN_TEXT_IDS) {
+      const oldest = this.seenTextIds.values().next().value;
+      this.seenTextIds.delete(oldest);
+    }
+  }
+
+  recordSenderSeq(senderId, seq) {
+    if (this.senderLastSeq.has(senderId)) {
+      this.senderLastSeq.delete(senderId);
+    }
+    this.senderLastSeq.set(senderId, seq);
+    if (this.senderLastSeq.size > MAX_TRACKED_SENDERS) {
+      const oldest = this.senderLastSeq.keys().next().value;
+      this.senderLastSeq.delete(oldest);
+    }
   }
 
   async requestNotificationPermission() {
@@ -245,41 +335,6 @@ class TierDropApp extends SignalWatcher(LitElement) {
     this.fileTimers.set(safeRecord.id, timerId);
   }
 
-  initYDoc() {
-    if (this.syncStep2Timer) {
-      clearTimeout(this.syncStep2Timer);
-      this.syncStep2Timer = null;
-    }
-    if (this.ydoc) {
-      try { this.ydoc.destroy(); } catch (_) {}
-    }
-    this.ydoc = new Y.Doc();
-    this.ytext = this.ydoc.getText('shared-text');
-    this.seenFileIds = new Set();
-    this.clearEphemeralFiles();
-
-    // Observe Yjs text changes
-    this.ytext.observe(() => {
-      const textarea = this.root.querySelector('#sync-textarea');
-      const incoming = sanitizeSharedText(this.ytext.toString());
-      if (textarea && textarea.value !== incoming) {
-        const start = textarea.selectionStart;
-        const end = textarea.selectionEnd;
-        textarea.value = incoming;
-        try { textarea.setSelectionRange(start, end); } catch (_) {}
-        this.updateHighlight();
-        this.updateCursorStats();
-      }
-    });
-
-    // Broadcast local Yjs CRDT updates to peers via encrypted POST
-    this.ydoc.on('update', (update, origin) => {
-      if (origin !== 'remote' && this.isReady) {
-        this.sendEncryptedPayload({ type: 'crdt-update', update: bytesToBase64(update) });
-      }
-    });
-  }
-
   get root() {
     return this.renderRoot || this;
   }
@@ -303,22 +358,25 @@ class TierDropApp extends SignalWatcher(LitElement) {
       window.removeEventListener('keydown', this.boundStartupNotif, true);
       this.boundStartupNotif = null;
     }
+    if (this.sseClient) {
+      this.sseClient.close();
+      this.sseClient = null;
+    }
     this.clearEphemeralFiles();
-    if (this.syncStep2Timer) {
-      clearTimeout(this.syncStep2Timer);
-      this.syncStep2Timer = null;
+    this.clearStatusToast();
+    if (this.syncReplyTimer) {
+      clearTimeout(this.syncReplyTimer);
+      this.syncReplyTimer = null;
     }
   }
 
-  firstUpdated() {
-    // Observers are bound per-document in initYDoc()
-  }
+  firstUpdated() {}
 
   updated(changedProperties) {
     super.updated(changedProperties);
     const textarea = this.root.querySelector('#sync-textarea');
     if (textarea) {
-      const syncedText = sanitizeSharedText(this.ytext.toString());
+      const syncedText = sanitizeSharedText(this.currentText);
       if (!this._editorReady || textarea.value !== syncedText) {
         this._editorReady = true;
         textarea.value = syncedText;
@@ -329,6 +387,18 @@ class TierDropApp extends SignalWatcher(LitElement) {
         this.updateCursorStats();
       }
     }
+  }
+
+  applyTextToDom(cleanText) {
+    const textarea = this.root.querySelector('#sync-textarea');
+    if (!textarea || textarea.value === cleanText) return;
+    const maxPos = cleanText.length;
+    const start = Math.min(textarea.selectionStart || 0, maxPos);
+    const end = Math.min(textarea.selectionEnd || 0, maxPos);
+    textarea.value = cleanText;
+    try { textarea.setSelectionRange(start, end); } catch (_) {}
+    this.updateHighlight();
+    this.updateCursorStats();
   }
 
   updateHighlight() {
@@ -403,7 +473,14 @@ class TierDropApp extends SignalWatcher(LitElement) {
     if (!clipboard) return;
     e.preventDefault();
     const rawText = clipboard.getData('text/plain') || '';
-    const cleanText = sanitizeSharedText(rawText);
+    const { text: cleanText, strippedInvisibleCount } = inspectAndSanitizeSharedText(rawText);
+    if (strippedInvisibleCount > 0) {
+      this.showStatusToast(
+        'warning',
+        'Hidden characters removed',
+        `Stripped ${strippedInvisibleCount} hidden BiDi/zero-width character(s) from pasted text.`
+      );
+    }
     const ta = e.target;
     const start = ta.selectionStart ?? ta.value.length;
     const end = ta.selectionEnd ?? ta.value.length;
@@ -413,17 +490,37 @@ class TierDropApp extends SignalWatcher(LitElement) {
   }
 
   handleTextEdit(e) {
-    const val = sanitizeSharedText(e.target.value);
+    const { text: val, strippedInvisibleCount } = inspectAndSanitizeSharedText(e.target.value);
+    if (strippedInvisibleCount > 0) {
+      this.showStatusToast(
+        'warning',
+        'Hidden characters removed',
+        `Stripped ${strippedInvisibleCount} hidden BiDi/zero-width character(s) from text.`
+      );
+    }
     if (e.target.value !== val) {
-      const pos = e.target.selectionStart;
+      const pos = Math.min(e.target.selectionStart || 0, val.length);
       e.target.value = val;
       try { e.target.setSelectionRange(pos, pos); } catch (_) {}
     }
-    if (val !== this.ytext.toString()) {
-      this.ydoc.transact(() => {
-        this.ytext.delete(0, this.ytext.length);
-        this.ytext.insert(0, val);
-      }, 'local');
+    if (val !== this.currentText) {
+      this.currentText = val;
+      this.localSeq += 1;
+      this.textLamport += 1;
+      this.textAuthorId = this.clientId;
+      const msgId = generateRandomBase64Url(12);
+      this.recordSeenTextId(msgId);
+      if (this.isReady) {
+        this.sendEncryptedPayload({
+          type: 'text-snapshot',
+          id: msgId,
+          senderId: this.clientId,
+          seq: this.localSeq,
+          lamport: this.textLamport,
+          sentAt: Date.now(),
+          text: val
+        });
+      }
     }
     this.updateHighlight();
     this.updateCursorStats();
@@ -531,6 +628,183 @@ class TierDropApp extends SignalWatcher(LitElement) {
     }
   }
 
+  async handleIncomingMessage(rawData) {
+    try {
+      const data = JSON.parse(rawData);
+      if (!data || typeof data !== 'object' || data.type === 'connected') return;
+      if (typeof data.ciphertext !== 'string' || typeof data.iv !== 'string') return;
+
+      const decryptedBuf = await this.decryptPayload(data.ciphertext, data.iv);
+      const msg = JSON.parse(new TextDecoder().decode(decryptedBuf));
+      if (!msg || typeof msg !== 'object') return;
+
+      if (msg.type === 'text-snapshot') {
+        if (msg.senderId === this.clientId) return;
+        if (
+          !isValidIdString(msg.id, 8, 64) ||
+          !isValidIdString(msg.senderId, 8, 64) ||
+          !Number.isSafeInteger(msg.seq) ||
+          msg.seq <= 0 ||
+          !Number.isSafeInteger(msg.lamport) ||
+          msg.lamport <= 0 ||
+          msg.lamport > MAX_LAMPORT_VALUE ||
+          msg.lamport > this.textLamport + MAX_LAMPORT_JUMP ||
+          typeof msg.text !== 'string'
+        ) {
+          return;
+        }
+        if (typeof msg.sentAt !== 'number' || !Number.isFinite(msg.sentAt)) {
+          this.warnClockSkew('Text update', 0, TEXT_REPLAY_WINDOW_MS, true);
+          return;
+        }
+        const skewMs = Math.abs(Date.now() - msg.sentAt);
+        if (skewMs > TEXT_REPLAY_WINDOW_MS) {
+          this.warnClockSkew('Text update', skewMs, TEXT_REPLAY_WINDOW_MS, true);
+          return;
+        }
+        if (this.seenTextIds.has(msg.id)) return;
+        const lastSeq = this.senderLastSeq.get(msg.senderId) || 0;
+        if (msg.seq <= lastSeq) return;
+        this.recordSeenTextId(msg.id);
+        this.recordSenderSeq(msg.senderId, msg.seq);
+
+        const isNewer =
+          msg.lamport > this.textLamport ||
+          (msg.lamport === this.textLamport && msg.senderId > this.textAuthorId);
+        if (!isNewer) return;
+
+        const { text: cleanText, strippedInvisibleCount } = inspectAndSanitizeSharedText(msg.text);
+        if (strippedInvisibleCount > 0) {
+          this.showStatusToast(
+            'warning',
+            'Hidden characters removed',
+            `Stripped ${strippedInvisibleCount} hidden BiDi/zero-width character(s) from received text.`
+          );
+        } else if (
+          msg.lamport === this.textLamport &&
+          this.textAuthorId === this.clientId &&
+          this.currentText !== cleanText
+        ) {
+          this.showStatusToast(
+            'info',
+            'Concurrent edit resolved',
+            'Synced newer peer edit without duplicating lines.',
+            5000
+          );
+        }
+
+        this.textLamport = msg.lamport;
+        this.textAuthorId = msg.senderId;
+        this.currentText = cleanText;
+        this.applyTextToDom(cleanText);
+      } else if (msg.type === 'sync-request') {
+        if (
+          msg.senderId === this.clientId ||
+          !isValidIdString(msg.senderId, 8, 64) ||
+          !isValidIdString(msg.nonce, 16, 64) ||
+          this.currentText.length === 0
+        ) {
+          return;
+        }
+        if (typeof msg.sentAt !== 'number' || !Number.isFinite(msg.sentAt)) return;
+        const skewMs = Math.abs(Date.now() - msg.sentAt);
+        if (skewMs > TEXT_REPLAY_WINDOW_MS) {
+          this.warnClockSkew('Sync request', skewMs, TEXT_REPLAY_WINDOW_MS, true);
+          return;
+        }
+        if (this.syncReplyTimer) clearTimeout(this.syncReplyTimer);
+        const nonce = msg.nonce;
+        this.pendingSyncReplyNonce = nonce;
+        const delayMs = 80 + Math.floor(Math.random() * 250);
+        this.syncReplyTimer = setTimeout(() => {
+          this.syncReplyTimer = null;
+          this.pendingSyncReplyNonce = null;
+          if (!this.isReady || this.currentText.length === 0) return;
+          this.sendEncryptedPayload({
+            type: 'sync-response',
+            nonce,
+            senderId: this.clientId,
+            lamport: this.textLamport,
+            authorId: this.textAuthorId || this.clientId,
+            text: this.currentText,
+            sentAt: Date.now()
+          });
+        }, delayMs);
+      } else if (msg.type === 'sync-response') {
+        if (this.syncReplyTimer && msg.nonce && this.pendingSyncReplyNonce === msg.nonce) {
+          clearTimeout(this.syncReplyTimer);
+          this.syncReplyTimer = null;
+          this.pendingSyncReplyNonce = null;
+        }
+        if (
+          !this.pendingSyncNonce ||
+          msg.nonce !== this.pendingSyncNonce ||
+          msg.senderId === this.clientId ||
+          !Number.isSafeInteger(msg.lamport) ||
+          msg.lamport < 0 ||
+          msg.lamport > MAX_LAMPORT_VALUE ||
+          (this.textLamport > 0 && msg.lamport > this.textLamport + MAX_LAMPORT_JUMP) ||
+          typeof msg.text !== 'string'
+        ) {
+          return;
+        }
+        if (typeof msg.sentAt !== 'number' || !Number.isFinite(msg.sentAt)) {
+          this.warnClockSkew('Sync response', 0, TEXT_REPLAY_WINDOW_MS, true);
+          return;
+        }
+        const skewMs = Math.abs(Date.now() - msg.sentAt);
+        if (skewMs > TEXT_REPLAY_WINDOW_MS) {
+          this.warnClockSkew('Sync response', skewMs, TEXT_REPLAY_WINDOW_MS, true);
+          return;
+        }
+        // Consume nonce so replayed sync-response frames can never be applied later.
+        this.pendingSyncNonce = null;
+
+        const incomingAuthor = isValidIdString(msg.authorId, 8, 64)
+          ? msg.authorId
+          : isValidIdString(msg.senderId, 8, 64)
+            ? msg.senderId
+            : '';
+        const shouldApply =
+          this.currentText.length === 0 ||
+          msg.lamport > this.textLamport ||
+          (msg.lamport === this.textLamport && incomingAuthor > this.textAuthorId);
+        if (!shouldApply) return;
+
+        const { text: cleanText, strippedInvisibleCount } = inspectAndSanitizeSharedText(msg.text);
+        if (strippedInvisibleCount > 0) {
+          this.showStatusToast(
+            'warning',
+            'Hidden characters removed',
+            `Stripped ${strippedInvisibleCount} hidden BiDi/zero-width character(s) from synced text.`
+          );
+        }
+        this.textLamport = msg.lamport;
+        this.textAuthorId = incomingAuthor;
+        this.currentText = cleanText;
+        this.applyTextToDom(cleanText);
+      } else if (msg.type === 'file-share') {
+        if (typeof msg.sentAt !== 'number' || !Number.isFinite(msg.sentAt)) {
+          this.showStatusToast(
+            'warning',
+            'File rejected (clock skew)',
+            'Incoming file is missing a valid timestamp.',
+            8000
+          );
+          return;
+        }
+        const skewMs = Math.abs(Date.now() - msg.sentAt);
+        if (skewMs > FILE_REPLAY_WINDOW_MS) {
+          this.warnClockSkew('File', skewMs, FILE_REPLAY_WINDOW_MS, false);
+          return;
+        }
+        this.addEphemeralFile(msg.file);
+      }
+    } catch (err) {
+      console.error('Decryption or sync error:', err);
+    }
+  }
+
   async joinRoom(e) {
     if (e) e.preventDefault();
     const r = roomName.get().trim();
@@ -555,8 +829,8 @@ class TierDropApp extends SignalWatcher(LitElement) {
       this.requestNotificationPermission();
     }
 
-    // Ensure fresh CRDT state so previous room data never leaks into a newly joined room
-    this.initYDoc();
+    // Ensure fresh state so previous room data never leaks into a newly joined room
+    this.resetSyncState();
     const { cryptoKey, serverRoomId, roomAuthToken } = await this.deriveKey(p, r);
     this.cryptoKey = cryptoKey;
     this.serverRoomId = serverRoomId;
@@ -567,81 +841,74 @@ class TierDropApp extends SignalWatcher(LitElement) {
     this.isReady = false;
     this._editorReady = false;
 
-    if (this.eventSource) this.eventSource.close();
-    this.eventSource = new EventSource(`/api/events?room=${encodeURIComponent(this.serverRoomId)}`);
+    if (this.sseClient) {
+      this.sseClient.close();
+      this.sseClient = null;
+    }
 
-    this.eventSource.onopen = () => {
-      connStatus.set('Connected');
-      this.isReady = true;
-      const stateVector = Y.encodeStateVector(this.ydoc);
-      this.sendEncryptedPayload({ type: 'sync-step1', vector: bytesToBase64(stateVector) });
-    };
-
-    this.eventSource.onerror = () => connStatus.set('Reconnecting...');
-
-    this.eventSource.onmessage = async (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        if (!data || typeof data !== 'object' || data.type === 'connected') return;
-        if (typeof data.ciphertext !== 'string' || typeof data.iv !== 'string') return;
-
-        const decryptedBuf = await this.decryptPayload(data.ciphertext, data.iv);
-        const msg = JSON.parse(new TextDecoder().decode(decryptedBuf));
-        if (!msg || typeof msg !== 'object') return;
-
-        if (msg.type === 'crdt-update') {
-          Y.applyUpdate(this.ydoc, base64ToBytes(msg.update), 'remote');
-        } else if (msg.type === 'sync-step1') {
-          if (this.ytext.length === 0) return;
-          const remoteVec = base64ToBytes(msg.vector);
-          if (this.syncStep2Timer) clearTimeout(this.syncStep2Timer);
-          const delayMs = 80 + Math.floor(Math.random() * 250);
-          this.syncStep2Timer = setTimeout(() => {
-            this.syncStep2Timer = null;
-            const diffUpdate = Y.encodeStateAsUpdate(this.ydoc, remoteVec);
-            if (diffUpdate.byteLength > 2) {
-              this.sendEncryptedPayload({ type: 'sync-step2', update: bytesToBase64(diffUpdate) });
-            }
-          }, delayMs);
-        } else if (msg.type === 'sync-step2') {
-          if (this.syncStep2Timer) {
-            clearTimeout(this.syncStep2Timer);
-            this.syncStep2Timer = null;
-          }
-          Y.applyUpdate(this.ydoc, base64ToBytes(msg.update), 'remote');
-        } else if (msg.type === 'file-share') {
-          if (
-            typeof msg.sentAt !== 'number' ||
-            !Number.isFinite(msg.sentAt) ||
-            Math.abs(Date.now() - msg.sentAt) > FILE_REPLAY_WINDOW_MS
-          ) {
-            return;
-          }
-          this.addEphemeralFile(msg.file);
+    this.sseClient = openAuthenticatedSSE({
+      url: '/api/events',
+      roomId: this.serverRoomId,
+      roomAuthToken: this.roomAuthToken,
+      onOpen: () => {
+        connStatus.set('Connected');
+        this.isReady = true;
+        this.pendingSyncNonce = generateRandomBase64Url(16);
+        this.sendEncryptedPayload({
+          type: 'sync-request',
+          nonce: this.pendingSyncNonce,
+          senderId: this.clientId,
+          sentAt: Date.now()
+        });
+      },
+      onStatus: (status, httpCode) => {
+        connStatus.set(status);
+        if (httpCode === 429 || httpCode === 503) {
+          this.showStatusToast(
+            'warning',
+            'Connection delayed',
+            `Server returned HTTP ${httpCode}; retrying automatically.`
+          );
         }
-      } catch (err) {
-        console.error('Decryption or sync error:', err);
-      }
-    };
+      },
+      onFatalError: (httpCode) => {
+        this.isReady = false;
+        connStatus.set('Error');
+        this.showStatusToast(
+          'error',
+          'Connection rejected',
+          `Authenticated stream failed with HTTP ${httpCode}. Check room credentials and try again.`,
+          0
+        );
+      },
+      onMessage: (rawData) => this.handleIncomingMessage(rawData)
+    });
   }
 
   async sendEncryptedPayload(payload, retries = 2, isFile = false) {
     if (!this.cryptoKey || !this.serverRoomId || !this.roomAuthToken) return false;
     const encrypted = await this.encryptPayload(payload);
     const body = JSON.stringify(encrypted);
-    const maxBytes = isFile ? 20 * 1024 * 1024 : 256 * 1024;
+    const maxBytes = isFile ? MAX_FILE_BODY_BYTES : MAX_TEXT_BODY_BYTES;
     if (body.length > maxBytes) {
-      console.error(`Encrypted payload exceeds server ${isFile ? '20 MiB' : '256 KiB'} limit; dropping send.`);
+      const limitLabel = isFile ? '20 MiB' : '256 KiB';
+      const sizeKiB = (body.length / 1024).toFixed(1);
+      console.error(`Encrypted payload exceeds server ${limitLabel} limit; dropping send.`);
+      this.showStatusToast(
+        'error',
+        isFile ? 'File too large to send' : 'Text too large to sync',
+        `Encrypted size (${sizeKiB} KiB) exceeds the ${limitLabel} relay limit. Shorten the text or share it as a file.`,
+        8000
+      );
       return false;
     }
-    const url = isFile
-      ? `/api/send?room=${encodeURIComponent(this.serverRoomId)}&kind=file`
-      : `/api/send?room=${encodeURIComponent(this.serverRoomId)}`;
+    const url = isFile ? '/api/send?kind=file' : '/api/send';
     try {
       const res = await fetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'X-Room-Id': this.serverRoomId,
           'X-Room-Auth': this.roomAuthToken
         },
         body
@@ -652,18 +919,43 @@ class TierDropApp extends SignalWatcher(LitElement) {
           return false;
         }
         if (retries > 0) {
-          console.warn('CRDT send rate-limited; retrying in 150ms...');
+          console.warn('Text send rate-limited; retrying in 150ms...');
           await new Promise(r => setTimeout(r, 150));
           return this.sendEncryptedPayload(payload, retries - 1, false);
         }
+        this.showStatusToast(
+          'warning',
+          'Rate limit exceeded',
+          'Too many updates sent too quickly. Wait a moment and edit again.'
+        );
+        return false;
+      }
+      if (res.status === 413) {
+        this.showStatusToast(
+          'error',
+          isFile ? 'File too large to send' : 'Text too large to sync',
+          `Server rejected payload as too large (HTTP 413).`,
+          8000
+        );
+        return false;
       }
       if (!res.ok) {
         console.error(`Failed to send payload: HTTP ${res.status}`);
+        this.showStatusToast(
+          'error',
+          isFile ? 'File upload failed' : 'Sync failed',
+          `Server rejected message with HTTP ${res.status}.`
+        );
         return false;
       }
       return true;
     } catch (err) {
       console.error('Failed to send payload:', err);
+      this.showStatusToast(
+        'error',
+        isFile ? 'File upload failed' : 'Sync failed',
+        'Network error while sending encrypted payload.'
+      );
       return false;
     }
   }
@@ -740,9 +1032,9 @@ class TierDropApp extends SignalWatcher(LitElement) {
   }
 
   leaveRoom() {
-    if (this.eventSource) {
-      this.eventSource.close();
-      this.eventSource = null;
+    if (this.sseClient) {
+      this.sseClient.close();
+      this.sseClient = null;
     }
     this.isReady = false;
     this.cryptoKey = null;
@@ -755,7 +1047,7 @@ class TierDropApp extends SignalWatcher(LitElement) {
     isJoined.set(false);
     connStatus.set('Disconnected');
     this._editorReady = false;
-    this.initYDoc();
+    this.resetSyncState();
   }
 
   render() {
@@ -770,9 +1062,12 @@ export {
   FILE_RATE_LIMIT_MS,
   FILE_TTL_MS,
   FILE_REPLAY_WINDOW_MS,
+  TEXT_REPLAY_WINDOW_MS,
   MIN_PASSWORD_LENGTH,
   MAX_SHARED_FILES,
   MAX_SEEN_FILE_IDS,
+  MAX_LAMPORT_JUMP,
+  MAX_LAMPORT_VALUE,
   isSafeDataUrl,
   toSafeOctetStreamDataUrl,
   bytesToBase64,
@@ -780,6 +1075,7 @@ export {
   isValidFileRecord,
   sanitizeDownloadName,
   detectLanguage,
+  inspectAndSanitizeSharedText,
   sanitizeSharedText,
   escapeHtml,
   buildSafeTokenClassName,
@@ -798,5 +1094,6 @@ export {
   showPass,
   showJoinedPass,
   fileToast,
+  statusToast,
   showStartupNotifPrompt
 };

@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Tier-Drop — Zero-Knowledge Copy, Paste &amp; File Drop Between Tiers</title>
+  <meta name="description" content="Secure, end-to-end encrypted copy/paste and ephemeral file drop tool built for transferring text and files between Tier 0, Tier 1, and Tier 2 environments." />
+  <meta property="og:title" content="Tier-Drop — Secure Cross-Tier Text &amp; File Drop" />
+  <meta property="og:description" content="Zero-knowledge, AES-256-GCM encrypted relay for Tier 0, Tier 1, and Tier 2 administrative workflows. Single static Go binary, zero server persistence." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://pjlammertyn.github.io/tier-drop/" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+  <script type="module" src="main.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-logo" href="#top">
+        <img src="favicon.svg" alt="" width="28" height="28" />
+        <span>Tier-Drop</span>
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <button
+          class="menu-button"
+          type="button"
+          popovertarget="site-menu"
+          popovertargetaction="toggle"
+          aria-controls="site-menu"
+        >
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M4 6h16M4 12h16M4 18h16" />
+          </svg>
+          <span>Menu</span>
+        </button>
+
+        <ul id="site-menu" class="site-menu" popover="auto">
+          <li><a href="#tiers">Tiers</a></li>
+          <li><a href="#security">Security</a></li>
+          <li><a href="#quickstart">Quick Start</a></li>
+          <li><a href="#config">Configuration</a></li>
+          <li><a href="#faq">FAQ</a></li>
+          <li><a class="nav-cta" href="https://github.com/pjlammertyn/tier-drop">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="top" class="hero container">
+      <p class="eyebrow">Zero-Knowledge &bull; Tier 0 &bull; Tier 1 &bull; Tier 2</p>
+      <h1>Encrypted Copy, Paste &amp; File Drop Between Tiers</h1>
+      <p class="hero-lead">
+        Move snippets, scripts, and ephemeral files safely between Tier 0, Tier 1, and Tier 2 environments
+        without shared clipboards, SMB shares, or trusting the relay server.
+      </p>
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="#quickstart">Quick Start</a>
+        <a class="btn btn-secondary" href="https://github.com/pjlammertyn/tier-drop">View on GitHub</a>
+      </div>
+      <ul class="spec-pills">
+        <li>PBKDF2 600k</li>
+        <li>AES-256-GCM + AAD</li>
+        <li>Yjs CRDT Sync</li>
+        <li>5m File TTL</li>
+        <li>Zero Persistence</li>
+        <li>Go Static Binary</li>
+      </ul>
+    </section>
+
+    <section id="tiers" class="section section-alt" aria-labelledby="tiers-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="tiers-heading">Built for Tier 0, Tier 1, and Tier 2 Workflows</h2>
+          <p>
+            Administrative tiering keeps privileged sessions isolated. Tier-Drop bridges the gap
+            with a client-side encrypted browser room so plaintext never touches intermediate infrastructure.
+          </p>
+        </div>
+
+        <div class="tier-grid">
+          <article class="tier-card tier-0">
+            <span class="tier-tag">TIER 0</span>
+            <h3>Identity &amp; Control Plane</h3>
+            <p>
+              Paste PowerShell commands, certificates, or config snippets from PAWs and domain controllers
+              without enabling bidirectional clipboard redirection or disk mounts.
+            </p>
+          </article>
+
+          <article class="tier-card tier-1">
+            <span class="tier-tag">TIER 1</span>
+            <h3>Enterprise Servers &amp; Apps</h3>
+            <p>
+              Transfer deployment scripts, logs, and small packages up to 10 MB between application servers,
+              hypervisors, and management hosts with automatic 5-minute expiration.
+            </p>
+          </article>
+
+          <article class="tier-card tier-2">
+            <span class="tier-tag">TIER 2</span>
+            <h3>Workstations &amp; Consoles</h3>
+            <p>
+              Share validated snippets or files from your daily driver into higher-tier sessions
+              using a room name and password derived exclusively in the browser.
+            </p>
+          </article>
+        </div>
+
+        <div class="relay-bar">
+          <strong>Zero-Knowledge SSE Relay (Go)</strong>
+          <span>Routes opaque AES-256-GCM ciphertext strictly in memory &mdash; no database, no payload logging, no room names on the wire.</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="security" class="section" aria-labelledby="security-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="security-heading">Defense-in-Depth Security</h2>
+          <p>
+            Every layer assumes the relay server and browser inputs are untrusted, combining modern Web Crypto
+            with a hardened, zero-dependency Go backend.
+          </p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <h3>PBKDF2 Key Splitting</h3>
+            <p>
+              Runs 600,000 iterations of PBKDF2-HMAC-SHA256 with salt <code>tier-drop-v1:&lt;roomName&gt;</code>
+              to derive a non-extractable 256-bit AES-GCM key and a separate opaque <code>serverRoomId</code>.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <h3>AES-256-GCM with AAD</h3>
+            <p>
+              Each text update and file upload gets a fresh 96-bit random IV and binds
+              <code>serverRoomId</code> as Additional Authenticated Data to block tampering and cross-room replay.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <h3>Zero Persistence &amp; 5m TTL</h3>
+            <p>
+              Messages fan out purely in memory over Server-Sent Events. Shared files disappear automatically
+              after 5 minutes, and credentials live only in <code>sessionStorage</code>.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <h3>Safe Rendering &amp; Downloads</h3>
+            <p>
+              Syntax highlighting uses DOM <code>Text</code> nodes and validated class names only.
+              Downloaded files are sanitized and rewritten to <code>application/octet-stream</code>.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <h3>Hardened HTTP &amp; Rate Limits</h3>
+            <p>
+              Enforces strict CSP, HSTS (on HTTPS), <code>nosniff</code>, <code>DENY</code> framing,
+              disabled directory listings, token-bucket limits, IPv6 <code>/64</code> collapsing, and slow-client eviction.
+            </p>
+          </article>
+
+          <article class="feature-card">
+            <h3>Privacy-Safe Logging</h3>
+            <p>
+              Structured <code>log/slog</code> console output never records payloads, bodies, raw query strings,
+              or full room IDs &mdash; only 8-character prefixes and sanitized metadata.
+            </p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" class="section section-alt" aria-labelledby="quickstart-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="quickstart-heading">Quick Start</h2>
+          <p>
+            Run the distroless container image or compile from source with Go 1.21+ &mdash; zero external dependencies required.
+          </p>
+        </div>
+
+        <div class="code-stack">
+          <article class="code-card">
+            <h3>Run with Docker or Podman</h3>
+            <p>Pull the signed multi-stage image from GitHub Container Registry and bind to loopback for local testing.</p>
+            <div class="copyable">
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="cmd-docker" aria-label="Copy Docker run command">
+                  <svg class="icon-copy" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="9" y="9" width="13" height="13" rx="2" />
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  </svg>
+                  <svg class="icon-check" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m5 12 5 5L20 7" />
+                  </svg>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+              <pre tabindex="0"><code id="cmd-docker">docker run --rm -p 127.0.0.1:8080:8080 ghcr.io/pjlammertyn/tier-drop:latest</code></pre>
+            </div>
+          </article>
+
+          <article class="code-card">
+            <h3>Run from Source</h3>
+            <p>Clone the repository and launch the relay locally with Go.</p>
+            <div class="copyable">
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="cmd-go" aria-label="Copy Go run command">
+                  <svg class="icon-copy" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="9" y="9" width="13" height="13" rx="2" />
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  </svg>
+                  <svg class="icon-check" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m5 12 5 5L20 7" />
+                  </svg>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+              <pre tabindex="0"><code id="cmd-go">git clone https://github.com/pjlammertyn/tier-drop.git
+cd tier-drop
+ADDR=127.0.0.1:8080 go run .</code></pre>
+            </div>
+          </article>
+
+          <article class="code-card">
+            <h3>Behind a Reverse Proxy (Production)</h3>
+            <p>Enable trusted proxy headers and JSON console logs when terminating TLS at Caddy, nginx, or Traefik.</p>
+            <div class="copyable">
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="cmd-prod" aria-label="Copy production Docker command">
+                  <svg class="icon-copy" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="9" y="9" width="13" height="13" rx="2" />
+                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                  </svg>
+                  <svg class="icon-check" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m5 12 5 5L20 7" />
+                  </svg>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+              <pre tabindex="0"><code id="cmd-prod">docker run -d --name tier-drop \
+  -p 127.0.0.1:8080:8080 \
+  -e TRUSTED_PROXIES="10.0.0.0/8,172.16.0.0/12" \
+  -e LOG_LEVEL=info \
+  -e LOG_FORMAT=json \
+  ghcr.io/pjlammertyn/tier-drop:latest</code></pre>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="config" class="section" aria-labelledby="config-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="config-heading">Configuration &amp; Limits</h2>
+          <p>
+            Configure the relay with five optional environment variables. Safe rate limits and capacity bounds are enabled by default.
+          </p>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Variable</th>
+                <th scope="col">Default</th>
+                <th scope="col">Description</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>ADDR</code></td>
+                <td><code>:8080</code></td>
+                <td>TCP listen address for the HTTP server.</td>
+              </tr>
+              <tr>
+                <td><code>ALLOWED_ORIGINS</code></td>
+                <td>Same-origin only</td>
+                <td>Comma-separated exact origins permitted for CORS requests.</td>
+              </tr>
+              <tr>
+                <td><code>TRUSTED_PROXIES</code></td>
+                <td>None</td>
+                <td>Comma-separated proxy CIDRs trusted for <code>X-Forwarded-For</code> and <code>X-Forwarded-Proto</code>.</td>
+              </tr>
+              <tr>
+                <td><code>LOG_LEVEL</code></td>
+                <td><code>info</code></td>
+                <td>Console log threshold: <code>debug</code>, <code>info</code>, <code>warn</code>, or <code>error</code>.</td>
+              </tr>
+              <tr>
+                <td><code>LOG_FORMAT</code></td>
+                <td><code>text</code></td>
+                <td>Console log encoding: <code>text</code> or <code>json</code>.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="limits-grid">
+          <div class="limit-item"><strong>10 MB</strong><span>Max raw file size (20 MiB body)</span></div>
+          <div class="limit-item"><strong>256 KiB</strong><span>Max text CRDT payload</span></div>
+          <div class="limit-item"><strong>1 / 20s</strong><span>File upload rate limit per IP</span></div>
+          <div class="limit-item"><strong>120 / s</strong><span>Text update rate limit per IP</span></div>
+          <div class="limit-item"><strong>500</strong><span>Max active rooms</span></div>
+          <div class="limit-item"><strong>32</strong><span>Max clients per room</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="section section-alt" aria-labelledby="faq-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="faq-heading">Frequently Asked Questions</h2>
+        </div>
+
+        <div class="accordion">
+          <details>
+            <summary>Can the relay server read my pasted text or files?</summary>
+            <div class="faq-body">
+              <p>
+                No. Key derivation and AES-256-GCM encryption happen strictly inside the browser via Web Crypto.
+                The server only receives a derived opaque <code>serverRoomId</code> and encrypted ciphertext frames.
+              </p>
+            </div>
+          </details>
+
+          <details>
+            <summary>Why do I need HTTPS outside of localhost?</summary>
+            <div class="faq-body">
+              <p>
+                Browsers restrict <code>window.crypto.subtle</code> to secure contexts (HTTPS or loopback).
+                Always put Tier-Drop behind a TLS-terminating reverse proxy when sharing across Tier 0, Tier 1, and Tier 2 hosts.
+              </p>
+            </div>
+          </details>
+
+          <details>
+            <summary>What happens to files and rooms after I close the tab?</summary>
+            <div class="faq-body">
+              <p>
+                Credentials live only in <code>sessionStorage</code> and are discarded when the tab closes.
+                Shared files auto-expire on clients after 5 minutes, and empty rooms are pruned from server memory after 30 minutes of inactivity.
+              </p>
+            </div>
+          </details>
+
+          <details>
+            <summary>Does Tier-Drop keep any database or disk cache?</summary>
+            <div class="faq-body">
+              <p>
+                No. The server is stateless and in-memory only, compiled as a static Go binary with zero external dependencies
+                and packaged in a non-root distroless container.
+              </p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Tier-Drop &mdash; Zero-knowledge relay for Tier 0, Tier 1, and Tier 2.</span>
+      <nav class="footer-links" aria-label="Footer">
+        <a href="https://github.com/pjlammertyn/tier-drop">Repository</a>
+        <a href="https://github.com/pjlammertyn/tier-drop/pkgs/container/tier-drop">Container Image</a>
+        <a href="https://github.com/pjlammertyn/tier-drop/releases">Releases</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

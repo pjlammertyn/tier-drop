@@ -1,0 +1,157 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "go: build",
+      "type": "shell",
+      "command": "mkdir -p dist && go build -mod=readonly -trimpath -ldflags=\"-s -w\" -o dist/tier-drop .",
+      "windows": {
+        "command": "New-Item -ItemType Directory -Force -Path dist | Out-Null; go build -mod=readonly -trimpath -ldflags='-s -w' -o dist/tier-drop.exe .",
+        "options": {
+          "shell": {
+            "executable": "powershell.exe",
+            "args": ["-NoProfile", "-Command"]
+          },
+          "env": {
+            "CGO_ENABLED": "0"
+          }
+        }
+      },
+      "options": {
+        "env": {
+          "CGO_ENABLED": "0"
+        }
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "go: run",
+      "type": "shell",
+      "command": "go run -mod=readonly .",
+      "options": {
+        "env": {
+          "ADDR": "127.0.0.1:8080"
+        }
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "tier-drop-server",
+        "pattern": {
+          "regexp": "^$"
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^.*$",
+          "endsPattern": "relay listening on "
+        }
+      }
+    },
+    {
+      "label": "go: test all",
+      "type": "shell",
+      "command": "go test -mod=readonly -count=1 -v ./...",
+      "options": {
+        "env": {
+          "CGO_ENABLED": "0"
+        }
+      },
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      },
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "go: test race",
+      "type": "shell",
+      "command": "go test -mod=readonly -race -count=1 ./...",
+      "group": "test",
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "go: vet",
+      "type": "shell",
+      "command": "go vet -mod=readonly ./...",
+      "options": {
+        "env": {
+          "CGO_ENABLED": "0"
+        }
+      },
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "go: staticcheck",
+      "type": "shell",
+      "command": "staticcheck ./...",
+      "options": {
+        "env": {
+          "CGO_ENABLED": "0"
+        }
+      },
+      "problemMatcher": ["$go"]
+    },
+    {
+      "label": "go: gosec",
+      "type": "shell",
+      "command": "gosec ./...",
+      "problemMatcher": []
+    },
+    {
+      "label": "go: vulncheck",
+      "type": "shell",
+      "command": "govulncheck ./...",
+      "options": {
+        "env": {
+          "CGO_ENABLED": "0"
+        }
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "web: syntax check",
+      "type": "shell",
+      "command": "node --check public/app.js",
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "web: test",
+      "type": "shell",
+      "command": "node --test test/*.test.mjs",
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "check: all",
+      "dependsOn": [
+        "go: vet",
+        "go: test all",
+        "go: staticcheck",
+        "go: gosec",
+        "go: vulncheck",
+        "web: syntax check",
+        "web: test"
+      ],
+      "dependsOrder": "sequence",
+      "group": "test",
+      "problemMatcher": []
+    },
+    {
+      "label": "container: build",
+      "type": "shell",
+      "command": "podman build -f Dockerfile -t tier-drop:local .",
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "container: run",
+      "type": "shell",
+      "command": "podman run --rm -p 127.0.0.1:8080:8080 tier-drop:local",
+      "problemMatcher": []
+    }
+  ]
+}

@@ -3,4 +3,16 @@
 README.md
 Dockerfile*
 .dockerignore
+.devcontainer
+.vscode
+dist
+.gortex
+.env
+.agents
+.gemini
+AGENTS.md
+skills-lock.json
+.github
+test
+website
 

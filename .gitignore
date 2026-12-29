@@ -27,3 +27,20 @@ go.work.sum
 
 # env file
 .env
+
+# Build outputs & debug binaries
+/dist/
+/tier-drop
+__debug_bin*
+
+# Local editor & tooling state
+.agents/
+.gemini/
+.gortex/
+AGENTS.md
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
+
+skills-lock.json

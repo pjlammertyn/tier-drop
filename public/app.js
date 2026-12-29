@@ -197,7 +197,7 @@ function buildSafeTokenClassName(type, alias) {
 
 const FALLBACK_DEFAULT_TOKEN_RE = /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->)|("[^"\n\\]*(?:\\.[^"\n\\]*)*"|'[^'\n\\]*(?:\\.[^'\n\\]*)*'|`[^`\n\\]*(?:\\.[^`\n\\]*)*`)|\b(await|async|break|case|catch|class|const|continue|debugger|default|delete|do|else|export|extends|finally|for|function|if|import|in|instanceof|new|return|super|switch|this|throw|try|typeof|var|void|while|with|yield|package|func|type|struct|chan|select|defer|go|range|def|elif|lambda|from|as|pass|raise|except|None|True|False|null|undefined|true|false|param|filter|workflow|process|begin|end|elseif|foreach)\b|\b(\d+(?:\.\d+)?)\b/g;
 
-const FALLBACK_POWERSHELL_TOKEN_RE = /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->)|("[^"\n\\]*(?:\\.[^"\n\\]*)*"|'[^'\n\\]*(?:\\.[^'\n\\]*)*'|`[^`\n\\]*(?:\\.[^`\n\\]*)*`)|(\$[a-zA-Z0-9_:]+)|\b([A-Z][a-zA-Z0-9]+-[A-Z][a-zA-Z0-9]+)\b|\b(-(?:eq|ne|gt|lt|ge|le|like|notlike|match|notmatch|contains|notcontains|in|notin|replace|split|join|band|bor|and|or|not))\b|\b(await|async|break|case|catch|class|const|continue|debugger|default|delete|do|else|export|extends|finally|for|function|if|import|in|instanceof|new|return|super|switch|this|throw|try|typeof|var|void|while|with|yield|package|func|type|struct|chan|select|defer|go|range|def|elif|lambda|from|as|pass|raise|except|None|True|False|null|undefined|true|false|param|filter|workflow|process|begin|end|elseif|foreach)\b|\b(\d+(?:\.\d+)?)\b/gi;
+const FALLBACK_POWERSHELL_TOKEN_RE = /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->)|("[^"\n\\]*(?:\\.[^"\n\\]*)*"|'[^'\n\\]*(?:\\.[^'\n\\]*)*'|`[^`\n\\]*(?:\\.[^`\n\\]*)*`)|(\$[a-zA-Z0-9_:]+)|\b([A-Z][a-zA-Z0-9]+-[A-Z][a-zA-Z0-9]+)\b|(?<![a-zA-Z0-9_-])(-(?:eq|ne|gt|lt|ge|le|like|notlike|match|notmatch|contains|notcontains|in|notin|replace|split|join|band|bor|and|or|not))\b|\b(await|async|break|case|catch|class|const|continue|debugger|default|delete|do|else|export|extends|finally|for|function|if|import|in|instanceof|new|return|super|switch|this|throw|try|typeof|var|void|while|with|yield|package|func|type|struct|chan|select|defer|go|range|def|elif|lambda|from|as|pass|raise|except|None|True|False|null|undefined|true|false|param|filter|workflow|process|begin|end|elseif|foreach)\b|\b(\d+(?:\.\d+)?)\b/gi;
 
 // Single-pass linear-time fallback tokenizer (never runs regexes over emitted HTML tags)
 function fallbackTokenize(code, lang) {
@@ -1362,4 +1362,36 @@ class TierDropApp extends SignalWatcher(LitElement) {
 }
 
 customElements.define('tier-drop', TierDropApp);
+
+export {
+  MAX_FILE_SIZE_BYTES,
+  FILE_RATE_LIMIT_MS,
+  FILE_TTL_MS,
+  isSafeDataUrl,
+  toSafeOctetStreamDataUrl,
+  bytesToBase64,
+  base64ToBytes,
+  isValidFileRecord,
+  sanitizeDownloadName,
+  detectLanguage,
+  sanitizeSharedText,
+  escapeHtml,
+  buildSafeTokenClassName,
+  fallbackTokenize,
+  fallbackHighlight,
+  serializePrismTokensSafely,
+  appendTokensToDom,
+  highlightCode,
+  renderHighlightedCode,
+  TierDropApp,
+  roomName,
+  roomPass,
+  isJoined,
+  connStatus,
+  sharedFiles,
+  showPass,
+  showJoinedPass,
+  fileToast,
+  showStartupNotifPrompt
+};
 

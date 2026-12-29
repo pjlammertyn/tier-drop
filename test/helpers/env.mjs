@@ -366,6 +366,8 @@ export function resetEnv(mod) {
     mod.showJoinedPass.set(false);
     mod.fileToast.set(null);
     if (mod.statusToast) mod.statusToast.set(null);
+    if (mod.receiveOnlyMode) mod.receiveOnlyMode.set(false);
+    if (mod.pendingRemoteUpdate) mod.pendingRemoteUpdate.set(null);
     mod.showStartupNotifPrompt.set(false);
   }
 }

@@ -9,7 +9,9 @@ import {
   showJoinedPass,
   fileToast,
   statusToast,
-  showStartupNotifPrompt
+  showStartupNotifPrompt,
+  receiveOnlyMode,
+  pendingRemoteUpdate
 } from './state.js';
 import { toSafeOctetStreamDataUrl, sanitizeDownloadName } from './encoding.js';
 
@@ -133,6 +135,15 @@ export function renderJoinView(app, status) {
           </button>
         </div>
 
+        <label class="paw-checkbox-row">
+          <input
+            type="checkbox"
+            .checked=${receiveOnlyMode.get()}
+            @change=${e => receiveOnlyMode.set(Boolean(e.target.checked))}
+          />
+          <span>Receive-Only (PAW) Mode &mdash; lock editing &amp; require explicit Accept for updates</span>
+        </label>
+
         <button type="submit" class="join-submit-btn">Join / Create Room</button>
       </form>
     </div>
@@ -140,6 +151,8 @@ export function renderJoinView(app, status) {
 }
 
 export function renderWorkspaceView(app, status, files) {
+  const pawMode = receiveOnlyMode.get();
+  const pending = pendingRemoteUpdate.get();
   return html`
     <div class="card header-bar">
       <div class="header-left">
@@ -194,6 +207,15 @@ export function renderWorkspaceView(app, status, files) {
               <option value="plaintext">Plain Text</option>
             </select>
 
+            <!-- Receive-Only (PAW) Mode Toggle -->
+            <button
+              class="tool-btn ${pawMode ? 'active paw-active' : ''}"
+              @click=${app.toggleReceiveOnlyMode}
+              title="Lock pad and require explicit Accept before incoming updates replace the text"
+            >
+              ${pawMode ? '🔒 PAW: On' : '🔓 PAW: Off'}
+            </button>
+
             <!-- Wrap Toggle -->
             <button class="tool-btn ${app.isWrap ? 'active' : ''}" @click=${app.toggleWrap} title="Toggle Word Wrap">
               ${app.isWrap ? 'Wrap: On' : 'Wrap: Off'}
@@ -215,6 +237,18 @@ export function renderWorkspaceView(app, status, files) {
           </div>
         </div>
 
+        ${pending ? html`
+          <div class="pending-update-banner" role="alert" aria-live="assertive">
+            <span class="pending-update-text">
+              Incoming update staged (${pending.lines} ${pending.lines === 1 ? 'line' : 'lines'}, ${pending.chars} chars)${pending.strippedInvisibleCount > 0 ? ` — ⚠️ ${pending.strippedInvisibleCount} hidden Unicode char(s) stripped` : ''}.
+            </span>
+            <div class="pending-update-actions">
+              <button type="button" class="pending-accept-btn" @click=${app.acceptPendingUpdate}>Accept Update</button>
+              <button type="button" class="pending-discard-btn" @click=${app.discardPendingUpdate}>Discard</button>
+            </div>
+          </div>
+        ` : ''}
+
         <!-- Editor Body with Synchronized Highlighting Layer -->
         <div class="editor-body">
           ${!app.isWrap ? html`
@@ -225,8 +259,9 @@ export function renderWorkspaceView(app, status, files) {
             <pre id="highlight-pre" class="code-layer ${app.isWrap ? 'wrap' : 'nowrap'}" aria-hidden="true"><code id="highlight-code"></code></pre>
             <textarea
               id="sync-textarea"
-              class="code-layer sync-text ${app.isWrap ? 'wrap' : 'nowrap'}"
-              placeholder="Type or paste code/notes here. Changes sync instantly across peers..."
+              class="code-layer sync-text ${app.isWrap ? 'wrap' : 'nowrap'} ${pawMode ? 'readonly' : ''}"
+              ?readonly=${pawMode}
+              placeholder="${pawMode ? 'Receive-Only (PAW) Mode: incoming updates wait for your approval...' : 'Type or paste code/notes here. Changes sync instantly across peers...'}"
               spellcheck="false"
               autocomplete="off"
               autocorrect="off"
@@ -264,17 +299,24 @@ export function renderWorkspaceView(app, status, files) {
       <div class="sidebar">
         <div class="sidebar-title">File Sharing</div>
 
-        <div
-          class="dropzone"
-          @dragover=${app.handleDragOver}
-          @dragleave=${app.handleDragLeave}
-          @drop=${app.handleDrop}
-          @click=${() => app.root.querySelector('#file-input').click()}
-        >
-          <div>📁 Drag & drop file here</div>
-          <div class="dropzone-hint">or click to browse (&lt;10MB • 1 per 20s • expires in 5m)</div>
-          <input id="file-input" type="file" class="file-input-hidden" @change=${app.handleFileSelect} />
-        </div>
+        ${pawMode ? html`
+          <div class="dropzone dropzone-disabled" role="note">
+            <div>🔒 Receive-Only (PAW) Mode</div>
+            <div class="dropzone-hint">Uploads disabled; downloads remain available</div>
+          </div>
+        ` : html`
+          <div
+            class="dropzone"
+            @dragover=${app.handleDragOver}
+            @dragleave=${app.handleDragLeave}
+            @drop=${app.handleDrop}
+            @click=${() => app.root.querySelector('#file-input').click()}
+          >
+            <div>📁 Drag & drop file here</div>
+            <div class="dropzone-hint">or click to browse (&lt;10MB • 1 per 20s • expires in 5m)</div>
+            <input id="file-input" type="file" class="file-input-hidden" @change=${app.handleFileSelect} />
+          </div>
+        `}
 
         <div class="shared-files-heading">Shared Files (${files.length})</div>
         <div class="file-list">
@@ -285,6 +327,9 @@ export function renderWorkspaceView(app, status, files) {
               <div class="file-info">
                 <span class="file-name" title="${f.name}">${f.name}</span>
                 <span class="file-meta">${f.size} • ${f.time} (5m TTL)</span>
+                ${f.hiddenUnicodeCount > 0 ? html`
+                  <span class="file-warning-badge">⚠️ ${f.hiddenUnicodeCount} hidden Unicode char(s)</span>
+                ` : ''}
               </div>
               <a href="${toSafeOctetStreamDataUrl(f.dataUrl)}" download="${sanitizeDownloadName(f.name)}" rel="noopener noreferrer" class="file-download-btn">Download</a>
             </div>

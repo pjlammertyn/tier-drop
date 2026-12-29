@@ -17,6 +17,9 @@ import {
   MAX_FILE_BODY_BYTES,
   MAX_LAMPORT_JUMP,
   MAX_LAMPORT_VALUE,
+  LIVENESS_TIMEOUT_MS,
+  MAX_PENDING_LIVENESS,
+  MAX_SEEN_PING_NONCES,
   ROOM_NAME_RE
 } from './constants.js';
 import {
@@ -30,7 +33,9 @@ import {
   showJoinedPass,
   fileToast,
   statusToast,
-  showStartupNotifPrompt
+  showStartupNotifPrompt,
+  receiveOnlyMode,
+  pendingRemoteUpdate
 } from './state.js';
 import {
   isSafeDataUrl,
@@ -40,6 +45,7 @@ import {
   isValidFileRecord,
   sanitizeDownloadName,
   inspectAndSanitizeSharedText,
+  inspectFileDataUrlForHiddenUnicode,
   sanitizeSharedText,
   escapeHtml
 } from './encoding.js';
@@ -93,6 +99,9 @@ class TierDropApp extends SignalWatcher(LitElement) {
     this.seenFileIds = new Set();
     this.seenTextIds = new Set();
     this.senderLastSeq = new Map();
+    this.verifiedLiveSenders = new Set();
+    this.pendingUnverifiedSnapshots = new Map();
+    this.seenPingNonces = new Set();
     this.syncReplyTimer = null;
     this.toastTimer = null;
     this.statusToastTimer = null;
@@ -166,11 +175,20 @@ class TierDropApp extends SignalWatcher(LitElement) {
     sharedFiles.set([]);
   }
 
+  clearPendingLiveness() {
+    if (!this.pendingUnverifiedSnapshots) return;
+    for (const entry of this.pendingUnverifiedSnapshots.values()) {
+      clearTimeout(entry.timer);
+    }
+    this.pendingUnverifiedSnapshots.clear();
+  }
+
   resetSyncState() {
     if (this.syncReplyTimer) {
       clearTimeout(this.syncReplyTimer);
       this.syncReplyTimer = null;
     }
+    this.clearPendingLiveness();
     this.currentText = '';
     this.textLamport = 0;
     this.textAuthorId = '';
@@ -181,9 +199,73 @@ class TierDropApp extends SignalWatcher(LitElement) {
     this.lastSkewWarnAt = 0;
     this.seenTextIds = new Set();
     this.senderLastSeq = new Map();
+    this.verifiedLiveSenders = new Set();
+    this.pendingUnverifiedSnapshots = new Map();
+    this.seenPingNonces = new Set();
     this.seenFileIds = new Set();
+    pendingRemoteUpdate.set(null);
     this.clearEphemeralFiles();
     this.clearStatusToast();
+  }
+
+  markSenderLive(senderId) {
+    if (!isValidIdString(senderId, 8, 64)) return;
+    if (this.verifiedLiveSenders.has(senderId)) {
+      this.verifiedLiveSenders.delete(senderId);
+    }
+    this.verifiedLiveSenders.add(senderId);
+    if (this.verifiedLiveSenders.size > MAX_TRACKED_SENDERS) {
+      const oldest = this.verifiedLiveSenders.values().next().value;
+      this.verifiedLiveSenders.delete(oldest);
+    }
+  }
+
+  recordSeenPingNonce(nonce) {
+    this.seenPingNonces.add(nonce);
+    if (this.seenPingNonces.size > MAX_SEEN_PING_NONCES) {
+      const oldest = this.seenPingNonces.values().next().value;
+      this.seenPingNonces.delete(oldest);
+    }
+  }
+
+  stagePendingUpdate(cleanText, lamport, authorId, strippedInvisibleCount) {
+    pendingRemoteUpdate.set({
+      text: cleanText,
+      lamport,
+      authorId,
+      strippedInvisibleCount,
+      lines: cleanText.split('\n').length,
+      chars: cleanText.length
+    });
+  }
+
+  toggleReceiveOnlyMode() {
+    receiveOnlyMode.set(!receiveOnlyMode.get());
+  }
+
+  acceptPendingUpdate() {
+    const pending = pendingRemoteUpdate.get();
+    if (!pending) return;
+    pendingRemoteUpdate.set(null);
+    this.textLamport = Math.max(this.textLamport, pending.lamport);
+    this.textAuthorId = pending.authorId;
+    this.currentText = pending.text;
+    this.applyTextToDom(pending.text);
+    if (pending.strippedInvisibleCount > 0) {
+      this.showStatusToast(
+        'warning',
+        'Hidden characters removed',
+        `Stripped ${pending.strippedInvisibleCount} hidden BiDi/zero-width/tag character(s) from accepted text.`
+      );
+    }
+  }
+
+  discardPendingUpdate() {
+    const pending = pendingRemoteUpdate.get();
+    if (!pending) return;
+    pendingRemoteUpdate.set(null);
+    // Advance Lamport counter so future edits are not rejected as an implausible jump.
+    this.textLamport = Math.max(this.textLamport, pending.lamport);
   }
 
   recordSeenTextId(id) {
@@ -313,8 +395,12 @@ class TierDropApp extends SignalWatcher(LitElement) {
       name: sanitizeDownloadName(rawRecord.name),
       size: rawRecord.size,
       time: rawRecord.time,
-      dataUrl: toSafeOctetStreamDataUrl(rawRecord.dataUrl)
+      dataUrl: toSafeOctetStreamDataUrl(rawRecord.dataUrl),
+      hiddenUnicodeCount: 0
     };
+
+    const { hiddenUnicodeCount } = inspectFileDataUrlForHiddenUnicode(safeRecord.dataUrl);
+    safeRecord.hiddenUnicodeCount = hiddenUnicodeCount;
 
     this.seenFileIds.add(safeRecord.id);
     if (this.seenFileIds.size > MAX_SEEN_FILE_IDS) {
@@ -325,6 +411,14 @@ class TierDropApp extends SignalWatcher(LitElement) {
     sharedFiles.set([...current, safeRecord]);
     if (!this.localFileIds.has(safeRecord.id)) {
       this.notifyFileShared(safeRecord);
+    }
+    if (hiddenUnicodeCount > 0) {
+      this.showStatusToast(
+        'warning',
+        'Hidden Unicode in file',
+        `"${safeRecord.name}" contains ${hiddenUnicodeCount} hidden BiDi/zero-width/tag character(s). Inspect carefully before running.`,
+        9000
+      );
     }
 
     const timerId = setTimeout(() => {
@@ -362,6 +456,7 @@ class TierDropApp extends SignalWatcher(LitElement) {
       this.sseClient.close();
       this.sseClient = null;
     }
+    this.clearPendingLiveness();
     this.clearEphemeralFiles();
     this.clearStatusToast();
     if (this.syncReplyTimer) {
@@ -469,6 +564,10 @@ class TierDropApp extends SignalWatcher(LitElement) {
   }
 
   handlePaste(e) {
+    if (receiveOnlyMode.get()) {
+      e.preventDefault();
+      return;
+    }
     const clipboard = e.clipboardData || window.clipboardData;
     if (!clipboard) return;
     e.preventDefault();
@@ -478,7 +577,7 @@ class TierDropApp extends SignalWatcher(LitElement) {
       this.showStatusToast(
         'warning',
         'Hidden characters removed',
-        `Stripped ${strippedInvisibleCount} hidden BiDi/zero-width character(s) from pasted text.`
+        `Stripped ${strippedInvisibleCount} hidden BiDi/zero-width/tag character(s) from pasted text.`
       );
     }
     const ta = e.target;
@@ -490,12 +589,18 @@ class TierDropApp extends SignalWatcher(LitElement) {
   }
 
   handleTextEdit(e) {
+    if (receiveOnlyMode.get()) {
+      if (e && e.target && e.target.value !== this.currentText) {
+        e.target.value = this.currentText;
+      }
+      return;
+    }
     const { text: val, strippedInvisibleCount } = inspectAndSanitizeSharedText(e.target.value);
     if (strippedInvisibleCount > 0) {
       this.showStatusToast(
         'warning',
         'Hidden characters removed',
-        `Stripped ${strippedInvisibleCount} hidden BiDi/zero-width character(s) from text.`
+        `Stripped ${strippedInvisibleCount} hidden BiDi/zero-width/tag character(s) from text.`
       );
     }
     if (e.target.value !== val) {
@@ -527,6 +632,7 @@ class TierDropApp extends SignalWatcher(LitElement) {
   }
 
   handleKeyDown(e) {
+    if (receiveOnlyMode.get()) return;
     if (e.key === 'Tab') {
       e.preventDefault();
       const ta = e.target;
@@ -628,6 +734,126 @@ class TierDropApp extends SignalWatcher(LitElement) {
     }
   }
 
+  applyVerifiedTextSnapshot(msg) {
+    if (this.seenTextIds.has(msg.id)) return;
+    const lastSeq = this.senderLastSeq.get(msg.senderId) || 0;
+    if (msg.seq <= lastSeq) return;
+    this.recordSeenTextId(msg.id);
+    this.recordSenderSeq(msg.senderId, msg.seq);
+
+    const { text: cleanText, strippedInvisibleCount } = inspectAndSanitizeSharedText(msg.text);
+    const isNewer =
+      msg.lamport > this.textLamport ||
+      (msg.lamport === this.textLamport && msg.senderId > this.textAuthorId);
+
+    if (!isNewer) {
+      if (
+        msg.lamport === this.textLamport &&
+        msg.senderId !== this.textAuthorId &&
+        cleanText !== this.currentText
+      ) {
+        this.showStatusToast(
+          'info',
+          'Concurrent edit discarded',
+          'A peer edited at the same time; your version was kept.',
+          6000
+        );
+      }
+      return;
+    }
+
+    if (receiveOnlyMode.get()) {
+      this.stagePendingUpdate(cleanText, msg.lamport, msg.senderId, strippedInvisibleCount);
+      return;
+    }
+
+    const hadConcurrentSameLamport =
+      msg.lamport === this.textLamport &&
+      this.textAuthorId === this.clientId &&
+      this.currentText !== cleanText;
+
+    if (strippedInvisibleCount > 0) {
+      this.showStatusToast(
+        'warning',
+        'Hidden characters removed',
+        `Stripped ${strippedInvisibleCount} hidden BiDi/zero-width/tag character(s) from received text.`
+      );
+    } else if (hadConcurrentSameLamport) {
+      this.showStatusToast(
+        'info',
+        'Concurrent edit resolved',
+        'Synced newer peer edit; your conflicting edit was replaced.',
+        6000
+      );
+    }
+
+    this.textLamport = msg.lamport;
+    this.textAuthorId = msg.senderId;
+    this.currentText = cleanText;
+    this.applyTextToDom(cleanText);
+  }
+
+  requestSenderLiveness(msg) {
+    const existing = this.pendingUnverifiedSnapshots.get(msg.senderId);
+    if (existing) {
+      const prev = existing.msg;
+      if (
+        msg.lamport > prev.lamport ||
+        (msg.lamport === prev.lamport && msg.seq > prev.seq)
+      ) {
+        existing.msg = msg;
+      }
+      return;
+    }
+    if (this.pendingUnverifiedSnapshots.size >= MAX_PENDING_LIVENESS) {
+      const oldestKey = this.pendingUnverifiedSnapshots.keys().next().value;
+      const oldestEntry = this.pendingUnverifiedSnapshots.get(oldestKey);
+      if (oldestEntry) clearTimeout(oldestEntry.timer);
+      this.pendingUnverifiedSnapshots.delete(oldestKey);
+    }
+    const nonce = generateRandomBase64Url(16);
+    const timer = setTimeout(() => {
+      const current = this.pendingUnverifiedSnapshots.get(msg.senderId);
+      if (current && current.nonce === nonce) {
+        this.pendingUnverifiedSnapshots.delete(msg.senderId);
+      }
+    }, LIVENESS_TIMEOUT_MS);
+    this.pendingUnverifiedSnapshots.set(msg.senderId, { nonce, msg, timer });
+    this.sendEncryptedPayload({
+      type: 'liveness-ping',
+      nonce,
+      targetSenderId: msg.senderId,
+      senderId: this.clientId,
+      sentAt: Date.now()
+    });
+  }
+
+  buildSenderSeqsSnapshot() {
+    const out = {};
+    for (const [sid, seq] of this.senderLastSeq.entries()) {
+      out[sid] = seq;
+    }
+    if (this.localSeq > 0) {
+      out[this.clientId] = this.localSeq;
+    }
+    return out;
+  }
+
+  mergeSenderSeqs(senderSeqs) {
+    if (!senderSeqs || typeof senderSeqs !== 'object' || Array.isArray(senderSeqs)) return;
+    let count = 0;
+    for (const [sid, seq] of Object.entries(senderSeqs)) {
+      if (count >= MAX_TRACKED_SENDERS) break;
+      if (sid === this.clientId || !isValidIdString(sid, 8, 64)) continue;
+      if (!Number.isSafeInteger(seq) || seq <= 0) continue;
+      const existing = this.senderLastSeq.get(sid) || 0;
+      if (seq > existing) {
+        this.recordSenderSeq(sid, seq);
+      }
+      count++;
+    }
+  }
+
   async handleIncomingMessage(rawData) {
     try {
       const data = JSON.parse(rawData);
@@ -665,44 +891,54 @@ class TierDropApp extends SignalWatcher(LitElement) {
         if (this.seenTextIds.has(msg.id)) return;
         const lastSeq = this.senderLastSeq.get(msg.senderId) || 0;
         if (msg.seq <= lastSeq) return;
-        this.recordSeenTextId(msg.id);
-        this.recordSenderSeq(msg.senderId, msg.seq);
 
-        const isNewer =
-          msg.lamport > this.textLamport ||
-          (msg.lamport === this.textLamport && msg.senderId > this.textAuthorId);
-        if (!isNewer) return;
-
-        const { text: cleanText, strippedInvisibleCount } = inspectAndSanitizeSharedText(msg.text);
-        if (strippedInvisibleCount > 0) {
-          this.showStatusToast(
-            'warning',
-            'Hidden characters removed',
-            `Stripped ${strippedInvisibleCount} hidden BiDi/zero-width character(s) from received text.`
-          );
-        } else if (
-          msg.lamport === this.textLamport &&
-          this.textAuthorId === this.clientId &&
-          this.currentText !== cleanText
-        ) {
-          this.showStatusToast(
-            'info',
-            'Concurrent edit resolved',
-            'Synced newer peer edit without duplicating lines.',
-            5000
-          );
+        if (!this.verifiedLiveSenders.has(msg.senderId)) {
+          this.requestSenderLiveness(msg);
+          return;
         }
-
-        this.textLamport = msg.lamport;
-        this.textAuthorId = msg.senderId;
-        this.currentText = cleanText;
-        this.applyTextToDom(cleanText);
+        this.applyVerifiedTextSnapshot(msg);
+      } else if (msg.type === 'liveness-ping') {
+        if (
+          msg.targetSenderId !== this.clientId ||
+          msg.senderId === this.clientId ||
+          !isValidIdString(msg.nonce, 16, 64) ||
+          typeof msg.sentAt !== 'number' ||
+          !Number.isFinite(msg.sentAt) ||
+          Math.abs(Date.now() - msg.sentAt) > TEXT_REPLAY_WINDOW_MS ||
+          this.seenPingNonces.has(msg.nonce)
+        ) {
+          return;
+        }
+        this.recordSeenPingNonce(msg.nonce);
+        this.sendEncryptedPayload({
+          type: 'liveness-pong',
+          nonce: msg.nonce,
+          senderId: this.clientId,
+          sentAt: Date.now()
+        });
+      } else if (msg.type === 'liveness-pong') {
+        if (
+          msg.senderId === this.clientId ||
+          !isValidIdString(msg.senderId, 8, 64) ||
+          !isValidIdString(msg.nonce, 16, 64) ||
+          typeof msg.sentAt !== 'number' ||
+          !Number.isFinite(msg.sentAt) ||
+          Math.abs(Date.now() - msg.sentAt) > TEXT_REPLAY_WINDOW_MS
+        ) {
+          return;
+        }
+        const entry = this.pendingUnverifiedSnapshots.get(msg.senderId);
+        if (!entry || entry.nonce !== msg.nonce) return;
+        clearTimeout(entry.timer);
+        this.pendingUnverifiedSnapshots.delete(msg.senderId);
+        this.markSenderLive(msg.senderId);
+        this.applyVerifiedTextSnapshot(entry.msg);
       } else if (msg.type === 'sync-request') {
         if (
           msg.senderId === this.clientId ||
           !isValidIdString(msg.senderId, 8, 64) ||
           !isValidIdString(msg.nonce, 16, 64) ||
-          this.currentText.length === 0
+          (this.currentText.length === 0 && this.textLamport === 0)
         ) {
           return;
         }
@@ -719,13 +955,14 @@ class TierDropApp extends SignalWatcher(LitElement) {
         this.syncReplyTimer = setTimeout(() => {
           this.syncReplyTimer = null;
           this.pendingSyncReplyNonce = null;
-          if (!this.isReady || this.currentText.length === 0) return;
+          if (!this.isReady || (this.currentText.length === 0 && this.textLamport === 0)) return;
           this.sendEncryptedPayload({
             type: 'sync-response',
             nonce,
             senderId: this.clientId,
             lamport: this.textLamport,
             authorId: this.textAuthorId || this.clientId,
+            senderSeqs: this.buildSenderSeqsSnapshot(),
             text: this.currentText,
             sentAt: Date.now()
           });
@@ -759,6 +996,8 @@ class TierDropApp extends SignalWatcher(LitElement) {
         }
         // Consume nonce so replayed sync-response frames can never be applied later.
         this.pendingSyncNonce = null;
+        this.markSenderLive(msg.senderId);
+        this.mergeSenderSeqs(msg.senderSeqs);
 
         const incomingAuthor = isValidIdString(msg.authorId, 8, 64)
           ? msg.authorId
@@ -766,17 +1005,21 @@ class TierDropApp extends SignalWatcher(LitElement) {
             ? msg.senderId
             : '';
         const shouldApply =
-          this.currentText.length === 0 ||
+          (this.textLamport === 0 && msg.lamport > 0) ||
           msg.lamport > this.textLamport ||
           (msg.lamport === this.textLamport && incomingAuthor > this.textAuthorId);
         if (!shouldApply) return;
 
         const { text: cleanText, strippedInvisibleCount } = inspectAndSanitizeSharedText(msg.text);
+        if (receiveOnlyMode.get() && cleanText !== this.currentText) {
+          this.stagePendingUpdate(cleanText, msg.lamport, incomingAuthor, strippedInvisibleCount);
+          return;
+        }
         if (strippedInvisibleCount > 0) {
           this.showStatusToast(
             'warning',
             'Hidden characters removed',
-            `Stripped ${strippedInvisibleCount} hidden BiDi/zero-width character(s) from synced text.`
+            `Stripped ${strippedInvisibleCount} hidden BiDi/zero-width/tag character(s) from synced text.`
           );
         }
         this.textLamport = msg.lamport;
@@ -974,6 +1217,10 @@ class TierDropApp extends SignalWatcher(LitElement) {
   async handleDrop(e) {
     e.preventDefault();
     this.root.querySelector('.dropzone')?.classList.remove('dragover');
+    if (receiveOnlyMode.get()) {
+      this.showStatusToast('info', 'Receive-Only (PAW) Mode', 'File uploads are disabled while PAW Mode is active.');
+      return;
+    }
     const files = e.dataTransfer.files;
     if (!files.length) return;
 
@@ -1076,6 +1323,7 @@ export {
   sanitizeDownloadName,
   detectLanguage,
   inspectAndSanitizeSharedText,
+  inspectFileDataUrlForHiddenUnicode,
   sanitizeSharedText,
   escapeHtml,
   buildSafeTokenClassName,
@@ -1095,5 +1343,7 @@ export {
   showJoinedPass,
   fileToast,
   statusToast,
-  showStartupNotifPrompt
+  showStartupNotifPrompt,
+  receiveOnlyMode,
+  pendingRemoteUpdate
 };

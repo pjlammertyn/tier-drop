@@ -146,7 +146,8 @@ describe('TierDropApp workflows', () => {
     assert.equal(sendCall.init.headers['X-Room-Id'], inst.serverRoomId);
     assert.equal(sendCall.init.headers['X-Room-Auth'], inst.roomAuthToken);
 
-    // Encrypted text-snapshot updates currentText.
+    // Encrypted text-snapshot from an unverified sender triggers liveness-ping instead of applying immediately.
+    envState.fetches.length = 0;
     const snapMsg = await inst.encryptPayload({
       type: 'text-snapshot',
       id: 'snap-id-0001',
@@ -157,7 +158,24 @@ describe('TierDropApp workflows', () => {
       text: 'hello from peer'
     });
     sseHandle.push(`data: ${JSON.stringify(snapMsg)}\n\n`);
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(inst.currentText, '', 'unverified snapshot must wait for liveness-pong');
+
+    const pingFetch = envState.fetches.find((f) => f.url === '/api/send');
+    assert.ok(pingFetch, 'expected liveness-ping POST');
+    const pingEnc = JSON.parse(pingFetch.init.body);
+    const pingPlain = JSON.parse(new TextDecoder().decode(await inst.decryptPayload(pingEnc.ciphertext, pingEnc.iv)));
+    assert.equal(pingPlain.type, 'liveness-ping');
+    assert.equal(pingPlain.targetSenderId, 'peer-sender-1');
+
+    // Responding with a matching liveness-pong verifies the sender and applies the snapshot.
+    const pongMsg = await inst.encryptPayload({
+      type: 'liveness-pong',
+      nonce: pingPlain.nonce,
+      senderId: 'peer-sender-1',
+      sentAt: Date.now()
+    });
+    await inst.handleIncomingMessage(JSON.stringify(pongMsg));
     assert.equal(inst.currentText, 'hello from peer');
 
     // Replayed sync-response with wrong nonce is rejected.
@@ -245,7 +263,7 @@ describe('TierDropApp workflows', () => {
     assert.equal(sessionStorage.getItem('pd_pass'), null);
   });
 
-  it('converges concurrent edits on the same line without duplicating text', async () => {
+  it('converges concurrent edits on the same line without duplicating text and notifies both peers', async () => {
     const peerA = createAppInstance();
     const peerB = createAppInstance();
     const secrets = await peerA.deriveKey('shared-secret-1234', 'concurrentRoom');
@@ -257,6 +275,8 @@ describe('TierDropApp workflows', () => {
     }
     peerA.clientId = 'peer-aaa-0001';
     peerB.clientId = 'peer-bbb-0002';
+    peerA.markSenderLive(peerB.clientId);
+    peerB.markSenderLive(peerA.clientId);
 
     const sentFrames = [];
     envState.fetchHandler = async (_url, init) => {
@@ -274,14 +294,156 @@ describe('TierDropApp workflows', () => {
     await new Promise((r) => setTimeout(r, 25));
     assert.equal(sentFrames.length, 2);
 
-    // Cross-deliver both concurrent snapshots.
+    // Cross-deliver both concurrent snapshots; both peers get explicit conflict toasts.
     await peerA.handleIncomingMessage(sentFrames[1]);
+    assert.match(app.statusToast.get().title, /concurrent edit resolved/i);
     await peerB.handleIncomingMessage(sentFrames[0]);
+    assert.match(app.statusToast.get().title, /concurrent edit discarded/i);
 
     assert.equal(peerA.currentText, 'Remove-Item C:\\temp\\b.log');
     assert.equal(peerB.currentText, 'Remove-Item C:\\temp\\b.log');
     assert.equal(peerA.currentText.split('\n').length, 1);
     assert.equal(peerB.currentText.split('\n').length, 1);
+  });
+
+  it('syncs late joiners past Lamport 10,000 even when the pad is empty', async () => {
+    const existing = createAppInstance();
+    const newcomer = createAppInstance();
+    const secrets = await existing.deriveKey('late-join-pass-1234', 'lateJoinRoom1');
+    for (const peer of [existing, newcomer]) {
+      peer.cryptoKey = secrets.cryptoKey;
+      peer.serverRoomId = secrets.serverRoomId;
+      peer.roomAuthToken = secrets.roomAuthToken;
+      peer.isReady = true;
+    }
+    existing.clientId = 'peer-existing-1';
+    newcomer.clientId = 'peer-newcomer-2';
+    existing.textLamport = 10500;
+    existing.textAuthorId = existing.clientId;
+    existing.localSeq = 42;
+    existing.currentText = ''; // Empty pad after many prior edits!
+
+    const sent = [];
+    envState.fetchHandler = async (_url, init) => {
+      sent.push(init.body);
+      return { ok: true, status: 200 };
+    };
+
+    newcomer.pendingSyncNonce = 'newcomer-sync-nonce-1';
+    const syncReq = await newcomer.encryptPayload({
+      type: 'sync-request',
+      nonce: newcomer.pendingSyncNonce,
+      senderId: newcomer.clientId,
+      sentAt: Date.now()
+    });
+    await existing.handleIncomingMessage(JSON.stringify(syncReq));
+    await new Promise((r) => setTimeout(r, 380));
+    assert.equal(sent.length, 1, 'existing peer must answer sync-request even when text is empty');
+
+    await newcomer.handleIncomingMessage(sent[0]);
+    assert.equal(newcomer.textLamport, 10500);
+    assert.equal(newcomer.verifiedLiveSenders.has(existing.clientId), true);
+    assert.equal(newcomer.senderLastSeq.get(existing.clientId), 42);
+
+    // Subsequent edit at lamport 10501 is accepted instead of rejected as a jump.
+    const nextEdit = await existing.encryptPayload({
+      type: 'text-snapshot',
+      id: 'snap-after-empty',
+      senderId: existing.clientId,
+      seq: 43,
+      lamport: 10501,
+      sentAt: Date.now(),
+      text: 'Write-Host "recovered"'
+    });
+    await newcomer.handleIncomingMessage(JSON.stringify(nextEdit));
+    assert.equal(newcomer.currentText, 'Write-Host "recovered"');
+  });
+
+  it('enforces Receive-Only (PAW) mode with explicit Accept/Discard staging', async () => {
+    const paw = createAppInstance();
+    const secrets = await paw.deriveKey('paw-mode-pass-1234', 'pawModeRoom1');
+    paw.cryptoKey = secrets.cryptoKey;
+    paw.serverRoomId = secrets.serverRoomId;
+    paw.roomAuthToken = secrets.roomAuthToken;
+    paw.isReady = true;
+    paw.currentText = 'initial script';
+    paw.textLamport = 1;
+    paw.markSenderLive('tier2-sender-1');
+    app.receiveOnlyMode.set(true);
+
+    // Local edits and pastes are blocked.
+    const ta = createMockNode(1, 'TEXTAREA');
+    ta.value = 'local tampering';
+    paw.handleTextEdit({ target: ta });
+    assert.equal(paw.currentText, 'initial script');
+    assert.equal(ta.value, 'initial script');
+
+    let pastePrevented = false;
+    paw.handlePaste({
+      target: ta,
+      preventDefault() { pastePrevented = true; },
+      clipboardData: { getData: () => 'pasted text' }
+    });
+    assert.equal(pastePrevented, true);
+    assert.equal(paw.currentText, 'initial script');
+
+    // Incoming update is staged, NOT applied automatically.
+    const incoming1 = await paw.encryptPayload({
+      type: 'text-snapshot',
+      id: 'paw-snap-0001',
+      senderId: 'tier2-sender-1',
+      seq: 1,
+      lamport: 2,
+      sentAt: Date.now(),
+      text: 'unwanted update'
+    });
+    await paw.handleIncomingMessage(JSON.stringify(incoming1));
+    assert.equal(paw.currentText, 'initial script');
+    assert.equal(app.pendingRemoteUpdate.get().text, 'unwanted update');
+
+    // Discard leaves currentText untouched while advancing Lamport counter.
+    paw.discardPendingUpdate();
+    assert.equal(app.pendingRemoteUpdate.get(), null);
+    assert.equal(paw.currentText, 'initial script');
+    assert.equal(paw.textLamport, 2);
+
+    // Accept applies the next staged update.
+    const incoming2 = await paw.encryptPayload({
+      type: 'text-snapshot',
+      id: 'paw-snap-0002',
+      senderId: 'tier2-sender-1',
+      seq: 2,
+      lamport: 3,
+      sentAt: Date.now(),
+      text: 'approved script'
+    });
+    await paw.handleIncomingMessage(JSON.stringify(incoming2));
+    assert.equal(paw.currentText, 'initial script');
+    paw.acceptPendingUpdate();
+    assert.equal(app.pendingRemoteUpdate.get(), null);
+    assert.equal(paw.currentText, 'approved script');
+    assert.equal(paw.textLamport, 3);
+  });
+
+  it('flags hidden BiDi and Unicode Tag characters inside shared file contents without altering bytes', async () => {
+    const inst = createAppInstance();
+    const scriptText = 'Write-Host "\u202Eevil\u{E0041}"';
+    const b64 = app.bytesToBase64(new TextEncoder().encode(scriptText));
+    const dataUrl = `data:text/plain;base64,${b64}`;
+
+    inst.addEphemeralFile({
+      id: 'hidden-unicode-file',
+      name: 'helper.ps1',
+      size: '0.1 KB',
+      time: '12:00:00',
+      dataUrl
+    });
+
+    assert.equal(app.sharedFiles.get().length, 1);
+    assert.equal(app.sharedFiles.get()[0].hiddenUnicodeCount, 2);
+    assert.equal(app.sharedFiles.get()[0].dataUrl, `data:application/octet-stream;base64,${b64}`);
+    assert.equal(app.statusToast.get().level, 'warning');
+    assert.match(app.statusToast.get().title, /hidden unicode/i);
   });
 
   it('rejects replayed text snapshots (duplicate id, old seq, and stale sentAt)', async () => {
@@ -290,6 +452,7 @@ describe('TierDropApp workflows', () => {
     inst.cryptoKey = cryptoKey;
     inst.serverRoomId = serverRoomId;
     inst.roomAuthToken = roomAuthToken;
+    inst.markSenderLive('sender-alpha-1');
 
     const first = await inst.encryptPayload({
       type: 'text-snapshot',

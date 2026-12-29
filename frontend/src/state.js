@@ -30,3 +30,5 @@ export const showJoinedPass = signal(false);
 export const fileToast = signal(null);
 export const statusToast = signal(null);
 export const showStartupNotifPrompt = signal(false);
+export const receiveOnlyMode = signal(false);
+export const pendingRemoteUpdate = signal(null);

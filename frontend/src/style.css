@@ -915,4 +915,87 @@ body.is-maximized {
   opacity: 0;
 }
 
+.paw-checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  color: #cbd5e1;
+  margin-top: 6px;
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+.paw-checkbox-row input[type="checkbox"] {
+  width: auto;
+  margin: 0;
+  padding: 0;
+  accent-color: #38bdf8;
+}
+
+.tool-btn.paw-active {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border-color: #f59e0b;
+}
+
+.pending-update-banner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid #f59e0b;
+  color: #fef3c7;
+  font-size: 0.8rem;
+}
+.pending-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.pending-accept-btn,
+.pending-discard-btn {
+  width: auto;
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pending-accept-btn {
+  background: #22c55e;
+  color: #052e16;
+  border: none;
+}
+.pending-discard-btn {
+  background: #334155;
+  color: #f8fafc;
+  border: 1px solid #475569;
+}
+
+textarea.sync-text.readonly {
+  caret-color: transparent;
+}
+
+.dropzone-disabled {
+  cursor: default;
+  border-style: solid;
+  border-color: #475569;
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.file-warning-badge {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.68rem;
+  color: #fcd34d;
+  font-weight: 600;
+}
+
 

@@ -4,10 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="color-scheme" content="light dark" />
-  <title>Tier-Drop — Zero-Knowledge Copy, Paste &amp; File Drop Between Tiers</title>
-  <meta name="description" content="Secure, end-to-end encrypted copy/paste and ephemeral file drop tool built for transferring text and files between Tier 0, Tier 1, and Tier 2 environments." />
-  <meta property="og:title" content="Tier-Drop — Secure Cross-Tier Text &amp; File Drop" />
-  <meta property="og:description" content="Zero-knowledge, AES-256-GCM encrypted relay for Tier 0, Tier 1, and Tier 2 administrative workflows. Single static Go binary, zero server persistence." />
+  <title>Tier-Drop — Ephemeral Encrypted Transfer Channel for Privileged Workflows</title>
+  <meta name="description" content="An ephemeral, end-to-end encrypted transfer channel designed for privileged administrative workflows across Tier 0, Tier 1, and Tier 2 environments." />
+  <meta property="og:title" content="Tier-Drop — Ephemeral Encrypted Transfer Channel" />
+  <meta property="og:description" content="An ephemeral, end-to-end encrypted transfer channel designed for privileged administrative workflows across Tier 0, Tier 1, and Tier 2. Single static Go binary, zero server persistence." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://pjlammertyn.github.io/tier-drop/" />
   <link rel="icon" type="image/svg+xml" href="favicon.svg" />
@@ -53,10 +53,10 @@
   <main id="main">
     <section id="top" class="hero container">
       <p class="eyebrow">Zero-Knowledge &bull; Tier 0 &bull; Tier 1 &bull; Tier 2</p>
-      <h1>Encrypted Copy, Paste &amp; File Drop Between Tiers</h1>
+      <h1>Ephemeral Encrypted Transfer Channel for Privileged Workflows</h1>
       <p class="hero-lead">
-        Move snippets, scripts, and ephemeral files safely between Tier 0, Tier 1, and Tier 2 environments
-        without shared clipboards, SMB shares, or trusting the relay server.
+        An ephemeral, end-to-end encrypted transfer channel designed for privileged administrative workflows
+        across Tier 0, Tier 1, and Tier 2 &mdash; without shared clipboards, SMB shares, or exposing plaintext to intermediate proxies and storage.
       </p>
       <div class="hero-actions">
         <a class="btn btn-primary" href="#quickstart">Quick Start</a>
@@ -122,8 +122,13 @@
             Need to move a <strong>PowerShell script</strong> generated with AI on your daily worker workstation
             over to your <strong>Privileged Access Workstation (PAW)</strong>? Drop it into an end-to-end
             encrypted Tier-Drop room instead of enabling shared clipboard redirection &mdash; helping protect
-            privileged transfers from <strong>clipboard hijacking</strong>, <strong>keyloggers</strong>, and
+            privileged transfers from <strong>clipboard hijacking</strong> on shared jump channels and
             untrusted third-party pastebins.
+          </p>
+          <p>
+            Encryption protects data in transit, not script trustworthiness: host the relay in a trusted
+            management tier, enable <strong>Receive-Only (PAW) Mode</strong> so updates require explicit
+            approval before appearing on the pad, and review or sign scripts before running them on Tier 0.
           </p>
         </article>
       </div>
@@ -134,8 +139,8 @@
         <div class="section-header">
           <h2 id="security-heading">Defense-in-Depth Security</h2>
           <p>
-            Every layer assumes the relay server and browser inputs are untrusted, combining modern Web Crypto
-            with a hardened, zero-dependency Go backend.
+            Protects against passive network eavesdroppers, proxy logs, and post-hoc relay inspection.
+            Because the relay serves the browser JavaScript, host it in a trusted management tier and verify signed container digests.
           </p>
         </div>
 
@@ -152,7 +157,7 @@
             <h3>AES-256-GCM &amp; Replay Guard</h3>
             <p>
               Each versioned text snapshot and file upload gets a fresh 96-bit IV and binds
-              <code>serverRoomId</code> as AAD, with nonce-bound initial sync, per-sender sequences, 5-minute clock-skew warnings, and BiDi/zero-width stripping.
+              <code>serverRoomId</code> as AAD, with nonce-bound sync, sender liveness checks, 5-minute clock-skew warnings, and BiDi/Tag inspection.
             </p>
           </article>
 
@@ -343,6 +348,18 @@ ADDR=127.0.0.1:8080 go run .</code></pre>
               <p>
                 No. Key derivation and AES-256-GCM encryption happen strictly inside the browser via Web Crypto.
                 The server only receives a derived opaque <code>serverRoomId</code> and encrypted ciphertext frames.
+              </p>
+            </div>
+          </details>
+
+          <details>
+            <summary>Do I still need to trust the server hosting Tier-Drop?</summary>
+            <div class="faq-body">
+              <p>
+                Yes for client code integrity. While the relay cannot read ciphertext during normal operation,
+                an actively compromised server could serve tampered JavaScript. Host Tier-Drop inside a trusted
+                management tier, verify signed container digests with <code>cosign</code>, enable Receive-Only
+                (PAW) mode on Tier 0 devices, and sign scripts before executing them.
               </p>
             </div>
           </details>

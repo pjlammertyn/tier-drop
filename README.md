@@ -1,6 +1,6 @@
 # Tier-Drop
 
-**Zero-knowledge, end-to-end encrypted copy/paste and ephemeral file drop between administrative tiers (Tier 0, Tier 1, and Tier 2).**
+**An ephemeral, end-to-end encrypted transfer channel designed for privileged administrative workflows across Tier 0, Tier 1, and Tier 2.**
 
 - **Website:** https://pjlammertyn.github.io/tier-drop/
 - **Container image:** `ghcr.io/pjlammertyn/tier-drop:latest`
@@ -26,7 +26,9 @@ Shared clipboards, SMB file shares, chat apps, and email bridge these tiers by e
 
 ### Real-World Workflow: Daily Driver (AI) → PAW
 
-A common scenario is drafting or troubleshooting a **PowerShell script** with an AI assistant on your daily driver workstation (Tier 2) and needing to bring that code onto your **Privileged Access Workstation (PAW / Tier 0)** securely. Tier-Drop bridges that gap without enabling cross-tier clipboard redirection, exposing sensitive snippets to **clipboard hijacking** or **keyloggers / clipboard scrapers** on shared jump channels, or pasting through untrusted third-party pastebins.
+A common scenario is drafting or troubleshooting a **PowerShell script** with an AI assistant on your daily driver workstation (Tier 2) and needing to bring that code onto your **Privileged Access Workstation (PAW / Tier 0)** securely. Tier-Drop bridges that gap without enabling cross-tier clipboard redirection, exposing sensitive snippets to **clipboard hijacking / scrapers** on shared jump channels, or pasting through untrusted third-party pastebins.
+
+> **Operational guidance:** Encryption protects data in transit, not script trustworthiness. For real Tier 0 / PAW usage, host the relay inside a trusted management tier (verified by signed container digest), enable **Receive-Only (PAW) Mode** on the PAW so incoming updates require explicit **Accept** approval before replacing the pad, and review or sign scripts before running them.
 
 ---
 
@@ -38,10 +40,11 @@ A common scenario is drafting or troubleshooting a **PowerShell script** with an
   - Both `GET /api/events` (via authenticated streaming `fetch`) and `POST /api/send` send **`X-Room-Id`** and **`X-Room-Auth`** strictly in HTTP headers — never in URL query strings or reverse-proxy access logs. The server routes rooms by `SHA-256(serverRoomId || 0x00 || X-Room-Auth)`, preventing unauthenticated ciphertext harvesting and TOFU lock-out.
 - **Authenticated encryption, replay protection & Trojan Source defense:**
   - Every text snapshot, sync message, and file share uses a fresh 96-bit random IV (`crypto.getRandomValues`), a 128-bit AES-GCM authentication tag, and `serverRoomId` bound as Additional Authenticated Data (AAD).
-  - Initial sync requests carry a random `nonce` echoed by `sync-response` (consumed on first receipt so stale text cannot be replayed to newly joined clients).
-  - Live `text-snapshot` messages carry a unique `id`, per-sender monotonic `seq`, bounded Lamport version `(lamport, senderId)` (resolving concurrent edits cleanly without duplicating lines and rejecting implausible Lamport jumps), and encrypted `sentAt` (5-minute window with visible clock-skew warnings).
+  - Initial sync requests carry a random `nonce` echoed by `sync-response` (consumed on first receipt so stale text cannot be replayed to newly joined clients). Responses carry the room's Lamport counter and `senderSeqs` even when the pad is empty, so late joiners never get stuck rejecting updates as implausible jumps.
+  - Before a freshly joined client accepts a `text-snapshot` from an unverified sender, it challenges that sender with a random `liveness-ping` nonce and drops the snapshot unless a matching `liveness-pong` arrives — closing the `<5m` replay gap for newly joined clients.
+  - Live `text-snapshot` messages carry a unique `id`, per-sender monotonic `seq`, bounded Lamport version `(lamport, senderId)` (resolving concurrent edits cleanly without duplicating lines, notifying both sides when a concurrent conflict occurs, and rejecting implausible Lamport jumps), and encrypted `sentAt` (5-minute window with visible clock-skew warnings).
   - File shares carry an encrypted `sentAt` timestamp (5-minute window with visible clock-skew warnings) and are deduplicated against a per-session seen-ID set.
-  - Shared text and filenames strip Unicode BiDi overrides/isolates (Trojan Source) and zero-width characters; stripping hidden characters from text triggers a visible warning toast.
+  - Shared text strips Unicode BiDi overrides/isolates (Trojan Source), invisible tag characters (`U+E0000–U+E007F`), and non-emoji zero-width characters (preserving emoji ZWJ sequences such as `👩‍💻`), triggering a visible warning toast. Filenames strip all BiDi/zero-width/tag characters, and UTF-8 file contents are inspected for hidden Unicode (without altering bytes) with visible warning badges and toasts.
 - **Zero server persistence & minimal browser storage:**
   - All rooms and message fan-out live strictly in memory over authenticated Server-Sent Events (SSE) and `POST /api/send`.
   - The room password stays in memory only (never stored in `sessionStorage` or `localStorage`). Only the room name is kept in `sessionStorage`; legacy password keys are purged on startup.
@@ -89,7 +92,7 @@ See [SECURITY.md](SECURITY.md) for vulnerability reporting instructions.
 
 ## Features
 
-- **Real-time shared text pad:** Explicit Lamport-versioned snapshots (converging concurrent edits without duplicating lines, fitting ~190 KB of raw text under the `256 KiB` limit with visible error toasts) plus word wrap, line numbers, cursor stats, maximize view (`Esc` to restore), Tab indentation, and copy button.
+- **Real-time shared text pad & Receive-Only (PAW) Mode:** Explicit Lamport-versioned snapshots (converging concurrent edits without duplicating lines, notifying both sides on conflict, and fitting ~190 KB of raw text under the `256 KiB` limit with visible error toasts). Toggle **Receive-Only (PAW) Mode** to lock editing/uploads and stage incoming updates behind explicit **Accept / Discard** approval so scripts cannot change right before you copy them. Also includes word wrap, line numbers, cursor stats, maximize view (`Esc` to restore), Tab indentation, and copy button.
 - **Automatic syntax highlighting:** Fast, linear-time language detection (PowerShell, Go, HTML/XML, JSON, Python, CSS, TypeScript, Bash, Markdown, JavaScript) with Prism tokenization and a safe built-in fallback highlighter.
 - **Ephemeral file sharing:** Drag-and-drop or browse to share files up to **10 MB** raw (`20 MiB` encrypted body), optional browser notifications (requested only after user gesture), in-app toast banners, and automatic **5-minute** expiration.
 - **High-entropy generators:** Built-in CSPRNG generators for 22-character room names (128-bit) and 24-character passwords (144-bit).

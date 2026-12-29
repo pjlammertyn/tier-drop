@@ -84,6 +84,7 @@ describe('Static web assets and CSP alignment', () => {
     for (const token of ['Tier 0', 'Tier 1', 'Tier 2', 'PAW', 'PowerShell', 'Vite', 'ADDR', 'ALLOWED_ORIGINS', 'TRUSTED_PROXIES', 'LOG_LEVEL', 'LOG_FORMAT', 'Threat Model', 'X-Room-Id']) {
       assert.ok(readme.includes(token), `README.md missing expected content: ${token}`);
     }
+    assert.doesNotMatch(readme, /keyloggers/i, 'README.md must not claim protection against keyloggers');
     assert.ok(fs.statSync(path.join(root, 'SECURITY.md')).size > 0, 'SECURITY.md must exist and be non-empty');
   });
 
@@ -96,6 +97,8 @@ describe('Static web assets and CSP alignment', () => {
 
     const html = read('website/index.html');
     assert.match(html, /<meta\s+name="color-scheme"\s+content="light dark"\s*\/?>/i);
+    assert.doesNotMatch(html, /keyloggers/i, 'website/index.html must not claim protection against keyloggers');
+    assert.doesNotMatch(html, /trusting the relay server/i, 'website/index.html must align with Threat Model');
     assert.ok(html.includes('<nav '), 'website/index.html missing <nav>');
     assert.ok(html.includes('<main '), 'website/index.html missing <main>');
     for (const tier of ['Tier 0', 'Tier 1', 'Tier 2', 'PAW', 'PowerShell']) {

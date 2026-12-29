@@ -1,4 +1,30 @@
-import { SAFE_DATA_URL_HEADER_RE, DANGEROUS_INVISIBLE_RE } from './constants.js';
+import {
+  SAFE_DATA_URL_HEADER_RE,
+  DANGEROUS_INVISIBLE_RE,
+  DANGEROUS_FILENAME_INVISIBLE_RE,
+  MAX_FILE_INSPECT_BYTES
+} from './constants.js';
+
+const EMOJI_BEFORE_ZWJ_RE = /(?:\p{Extended_Pictographic}|\uFE0F|[\u{1F3FB}-\u{1F3FF}])$/u;
+const EMOJI_AFTER_ZWJ_RE = /^\p{Extended_Pictographic}/u;
+
+function stripHiddenUnicode(str) {
+  let strippedInvisibleCount = 0;
+  const withoutDangerous = str.replace(DANGEROUS_INVISIBLE_RE, () => {
+    strippedInvisibleCount++;
+    return '';
+  });
+  const text = withoutDangerous.replace(/\u200D/g, (_m, offset, full) => {
+    const before = full.slice(Math.max(0, offset - 4), offset);
+    const after = full.slice(offset + 1, offset + 5);
+    if (EMOJI_BEFORE_ZWJ_RE.test(before) && EMOJI_AFTER_ZWJ_RE.test(after)) {
+      return '\u200D';
+    }
+    strippedInvisibleCount++;
+    return '';
+  });
+  return { text, strippedInvisibleCount };
+}
 
 export function isSafeDataUrl(url) {
   if (typeof url !== 'string' || !url.startsWith('data:')) return false;
@@ -69,7 +95,7 @@ export function isValidFileRecord(f) {
 
 export function sanitizeDownloadName(name) {
   const cleaned = String(name || 'download')
-    .replace(DANGEROUS_INVISIBLE_RE, '_')
+    .replace(DANGEROUS_FILENAME_INVISIBLE_RE, '_')
     .replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g, '_')
     .replace(/^[.\s]+/, '');
   return cleaned || 'download';
@@ -79,15 +105,43 @@ export function inspectAndSanitizeSharedText(input) {
   if (typeof input !== 'string') {
     return { text: '', strippedInvisibleCount: 0 };
   }
-  let strippedInvisibleCount = 0;
-  const withoutInvisible = input.replace(DANGEROUS_INVISIBLE_RE, () => {
-    strippedInvisibleCount++;
-    return '';
-  });
+  const { text: withoutInvisible, strippedInvisibleCount } = stripHiddenUnicode(input);
   const text = withoutInvisible
     .replace(/\r\n?/g, '\n')
     .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
   return { text, strippedInvisibleCount };
+}
+
+/**
+ * Inspects UTF-8 text file payloads for hidden BiDi/zero-width/tag Unicode
+ * characters without modifying file bytes (preserving file hashes/signatures).
+ */
+export function inspectFileDataUrlForHiddenUnicode(dataUrl) {
+  if (!isSafeDataUrl(dataUrl)) {
+    return { hiddenUnicodeCount: 0, inspected: false };
+  }
+  const commaIdx = dataUrl.indexOf(',');
+  const b64 = dataUrl.slice(commaIdx + 1);
+  // Quick upper-bound check before decoding base64.
+  if (Math.floor((b64.length * 3) / 4) > MAX_FILE_INSPECT_BYTES) {
+    return { hiddenUnicodeCount: 0, inspected: false };
+  }
+  try {
+    const bytes = base64ToBytes(b64);
+    if (bytes.byteLength > MAX_FILE_INSPECT_BYTES) {
+      return { hiddenUnicodeCount: 0, inspected: false };
+    }
+    for (let i = 0; i < bytes.byteLength; i++) {
+      if (bytes[i] === 0) {
+        return { hiddenUnicodeCount: 0, inspected: false };
+      }
+    }
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    const { strippedInvisibleCount } = stripHiddenUnicode(decoded);
+    return { hiddenUnicodeCount: strippedInvisibleCount, inspected: true };
+  } catch (_) {
+    return { hiddenUnicodeCount: 0, inspected: false };
+  }
 }
 
 export function sanitizeSharedText(input) {

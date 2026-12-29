@@ -9,6 +9,7 @@ import {
   isValidFileRecord,
   sanitizeDownloadName,
   inspectAndSanitizeSharedText,
+  inspectFileDataUrlForHiddenUnicode,
   sanitizeSharedText,
   escapeHtml
 } from '../frontend/src/encoding.js';
@@ -83,26 +84,59 @@ describe('encoding.js', () => {
     assert.equal(isValidFileRecord({ ...valid, dataUrl: 'javascript:alert(1)' }), false);
   });
 
-  it('sanitizes download filenames including BiDi overrides, zero-width chars, and leading dots', () => {
+  it('sanitizes download filenames including BiDi overrides, zero-width chars, tag chars, and leading dots', () => {
     assert.equal(sanitizeDownloadName('../evil/path:name*?.txt\x00\n'), '_evil_path_name__.txt__');
     assert.equal(sanitizeDownloadName('\u202Efdp.exe'), '_fdp.exe');
     assert.equal(sanitizeDownloadName('\u202A\u2066\u2069name.ps1'), '___name.ps1');
     assert.equal(sanitizeDownloadName('\u061C\u200B\u200F\u2060\uFEFF\u00ADok.ps1'), '______ok.ps1');
+    assert.equal(sanitizeDownloadName('script\u{E0061}\u{E0062}.ps1'), 'script__.ps1');
     assert.equal(sanitizeDownloadName('.bashrc'), 'bashrc');
     assert.equal(sanitizeDownloadName('...'), 'download');
     assert.equal(sanitizeDownloadName(''), 'download');
     assert.equal(sanitizeDownloadName(null), 'download');
   });
 
-  it('sanitizes shared text preserving tabs and newlines while stripping BiDi and zero-width chars', () => {
+  it('sanitizes shared text preserving tabs, newlines, and emoji ZWJ while stripping BiDi, tags, and non-emoji ZWJ', () => {
     assert.equal(sanitizeSharedText('a\r\nb\rc\t\x00\x07\x1fd\x7fe'), 'a\nb\nc\tde');
     assert.equal(sanitizeSharedText(42), '');
 
-    const trojan = 'Write-Host "\u202Eevil\u2069"\u200B\u200C\u200D\u2060\uFEFF\u061C\u200E\u200F\u00AD';
+    const trojan = 'Write-Host "\u202Eevil\u2069"\u200B\u200C\u200D\u2060\uFEFF\u061C\u200E\u200F\u00AD\u{E0041}\u{E007F}';
     const inspected = inspectAndSanitizeSharedText(trojan);
     assert.equal(inspected.text, 'Write-Host "evil"');
-    assert.equal(inspected.strippedInvisibleCount, 11);
+    assert.equal(inspected.strippedInvisibleCount, 13);
     assert.deepEqual(inspectAndSanitizeSharedText(null), { text: '', strippedInvisibleCount: 0 });
+
+    // Emoji ZWJ sequences must remain intact.
+    for (const emoji of ['👩‍💻', '👨‍👩‍👧‍👦', '🏳️‍🌈', '👩🏽‍💻']) {
+      const res = inspectAndSanitizeSharedText(`ok ${emoji}`);
+      assert.equal(res.text, `ok ${emoji}`);
+      assert.equal(res.strippedInvisibleCount, 0);
+    }
+
+    // Non-emoji ZWJ inside identifiers/commands is stripped.
+    const cmdRes = inspectAndSanitizeSharedText('Remove\u200D-Item');
+    assert.equal(cmdRes.text, 'Remove-Item');
+    assert.equal(cmdRes.strippedInvisibleCount, 1);
+  });
+
+  it('inspects UTF-8 file data URLs for hidden Unicode without modifying bytes and skips binary files', () => {
+    const cleanB64 = bytesToBase64(new TextEncoder().encode('Write-Host "hi 👩‍💻"'));
+    assert.deepEqual(inspectFileDataUrlForHiddenUnicode(`data:text/plain;base64,${cleanB64}`), {
+      hiddenUnicodeCount: 0,
+      inspected: true
+    });
+
+    const trojanB64 = bytesToBase64(new TextEncoder().encode('Write-Host "\u202Ebad\u{E0061}"'));
+    assert.deepEqual(inspectFileDataUrlForHiddenUnicode(`data:text/plain;base64,${trojanB64}`), {
+      hiddenUnicodeCount: 2,
+      inspected: true
+    });
+
+    const binaryB64 = bytesToBase64(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x0d, 0x0a]));
+    assert.deepEqual(inspectFileDataUrlForHiddenUnicode(`data:image/png;base64,${binaryB64}`), {
+      hiddenUnicodeCount: 0,
+      inspected: false
+    });
   });
 
   it('escapes HTML special characters', () => {

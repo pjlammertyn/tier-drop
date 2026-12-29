@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none">
+  <defs>
+    <linearGradient id="dropGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#0284c7" />
+    </linearGradient>
+  </defs>
+  <!-- Droplet Mark -->
+  <path d="M 16 3 C 16 3 26 14.5 26 20.5 A 10 10 0 0 1 6 20.5 C 6 14.5 16 3 16 3 Z" fill="url(#dropGrad)"/>
+  <!-- Lock Shackle -->
+  <path d="M 13.5 18 V 15.5 A 2.5 2.5 0 0 1 18.5 15.5 V 18" fill="none" stroke="#0b1120" stroke-width="2" stroke-linecap="round"/>
+  <!-- Lock Body -->
+  <rect x="11.5" y="18" width="9" height="7" rx="1.5" fill="#0b1120"/>
+  <!-- Keyhole -->
+  <circle cx="16" cy="21.2" r="1" fill="#38bdf8"/>
+</svg>

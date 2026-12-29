@@ -1,0 +1,216 @@
+# Workflow block ensures pipelines are created for pushes, schedules, MRs, and API rebuild triggers
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      variables:
+        SAST_DISABLED: 'true'
+        SECRET_DETECTION_DISABLED: 'true'
+    - if: '$CI_PIPELINE_SOURCE == "push"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "api"'
+
+include:
+  - template: Jobs/Secret-Detection.gitlab-ci.yml
+  - template: Jobs/SAST.gitlab-ci.yml
+  # ---------------------------------------------------------------------------
+  # NOTE: GitLab Enterprise Edition (Ultimate Tier) Only
+  # The templates below generate JSON artifacts for the GitLab Security Dashboard
+  # and Vulnerability Report, which only work on GitLab Enterprise Edition (Ultimate).
+  # On GitLab Free/Community Edition, use `trivy_scan` and `govulncheck` below.
+  # ---------------------------------------------------------------------------
+  # - template: Jobs/Dependency-Scanning.gitlab-ci.yml
+  # - template: Jobs/Container-Scanning.gitlab-ci.yml
+
+stages:
+  - test
+  - build
+  - container
+  - scan container
+  - report security
+
+variables:
+  GO_VERSION: '1.27.4'
+  GOTOOLCHAIN: 'auto'
+  NODE_VERSION: '24'
+  DOCKER_IMAGE: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+  DOCKER_IMAGE_LATEST: $CI_REGISTRY_IMAGE:latest
+  GOPATH: $CI_PROJECT_DIR/.go
+
+# Reusable rule anchor for normal build pipelines (pushes to main, MRs, and automated CVE rebuilds)
+.standard_rules: &standard_rules
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && ($CI_COMMIT_REF_NAME == "main")'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$REBUILD_FROM_CVE_SCAN == "true"'
+
+# Cache for Go modules
+.go_cache: &go_cache
+  cache:
+    key:
+      files:
+        - go.mod
+        - go.sum
+    paths:
+      - .go/pkg/mod/
+    policy: pull-push
+
+secret_detection:
+  <<: *standard_rules
+
+# Go static analysis (go vet)
+vet:
+  stage: test
+  image: docker.io/golang:${GO_VERSION}-alpine
+  <<: *go_cache
+  script:
+    - go vet ./...
+  <<: *standard_rules
+
+# Go unit tests
+unit_test:
+  stage: test
+  image: docker.io/golang:${GO_VERSION}-alpine
+  <<: *go_cache
+  script:
+    - CGO_ENABLED=0 go test -v ./...
+  <<: *standard_rules
+
+# Build Go application binary
+build:
+  stage: build
+  image: docker.io/golang:${GO_VERSION}-alpine
+  <<: *go_cache
+  script:
+    - CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o tier-drop .
+  artifacts:
+    paths:
+      - tier-drop
+    expire_in: 1 hour
+  <<: *standard_rules
+
+# Build the container and push it to the container registry
+container-build-and-push:
+  stage: container
+  image: quay.io/containers/podman:latest
+  needs:
+    - job: build
+      artifacts: false
+  script:
+    - echo "Building and pushing the image with Podman..."
+    - podman login --tls-verify=false -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+    - podman build --pull-always --no-cache --build-arg GO_VERSION=$GO_VERSION --security-opt unmask=/proc/interrupts -f Dockerfile -t $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA -t $CI_REGISTRY_IMAGE:latest .
+    - podman push --tls-verify=false $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+    - podman push --tls-verify=false $CI_REGISTRY_IMAGE:latest
+  <<: *standard_rules
+
+# ---------------------------------------------------------------------------
+# 1. Go Vulnerability Audit (govulncheck)
+# ---------------------------------------------------------------------------
+govulncheck:
+  stage: scan container
+  image: docker.io/golang:${GO_VERSION}-alpine
+  <<: *go_cache
+  needs:
+    - job: container-build-and-push
+      optional: true
+  script:
+    - go install golang.org/x/vuln/cmd/govulncheck@latest
+    - $GOPATH/bin/govulncheck -json ./... > govulncheck.json || true
+    - $GOPATH/bin/govulncheck ./...
+  artifacts:
+    when: always
+    paths:
+      - govulncheck.json
+    expire_in: 1 day
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && ($CI_COMMIT_REF_NAME == "main")'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$REBUILD_FROM_CVE_SCAN == "true"'
+
+# ---------------------------------------------------------------------------
+# 2. Trivy Vulnerability Scanner (Works on ALL GitLab Editions)
+# Scans go.mod/go.sum for dependencies, and ONLY OS packages for the container.
+# ---------------------------------------------------------------------------
+trivy_scan:
+  stage: scan container
+  image:
+    name: docker.io/aquasec/trivy:latest
+    entrypoint: [""]
+  needs:
+    - job: container-build-and-push
+      optional: true
+  variables:
+    TRIVY_USERNAME: "$CI_REGISTRY_USER"
+    TRIVY_PASSWORD: "$CI_REGISTRY_PASSWORD"
+    TRIVY_AUTH_URL: "$CI_REGISTRY"
+    TRIVY_INSECURE: "true"
+    # Uses the persistent host bind-mount ({HOME}/cache:/cache:z) from config.toml
+    TRIVY_CACHE_DIR: "/cache/trivy"
+  script:
+    # A. Scan repository lockfile (go.mod / go.sum) -> JSON (for issues) & JUnit XML (for Tests tab)
+    - trivy fs --scanners vuln --exit-code 0 --severity HIGH,CRITICAL --format json -o trivy-deps.json .
+    - trivy fs --scanners vuln --exit-code 0 --severity HIGH,CRITICAL --format template --template "@/contrib/junit.tpl" -o junit-deps.xml .
+
+    # B. Scan container image OS packages ONLY (--pkg-types os ignores language packages)
+    - trivy image --scanners vuln --pkg-types os --exit-code 0 --ignore-unfixed --severity HIGH,CRITICAL --format json -o trivy-container.json $CS_IMAGE
+    - trivy image --scanners vuln --pkg-types os --ignore-unfixed --severity HIGH,CRITICAL $CS_IMAGE
+    - trivy image --scanners vuln --pkg-types os --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL --format template --template "@/contrib/junit.tpl" -o junit-container.xml $CS_IMAGE
+  artifacts:
+    when: always
+    paths:
+      - trivy-deps.json
+      - trivy-container.json
+    reports:
+      junit:
+        - junit-deps.xml
+        - junit-container.xml
+    expire_in: 1 day
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      variables:
+        CS_IMAGE: $CI_REGISTRY_IMAGE:latest
+    - if: '$CI_PIPELINE_SOURCE == "push" && ($CI_COMMIT_REF_NAME == "main")'
+      variables:
+        CS_IMAGE: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      variables:
+        CS_IMAGE: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+    - if: '$REBUILD_FROM_CVE_SCAN == "true"'
+      variables:
+        CS_IMAGE: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA
+
+# ---------------------------------------------------------------------------
+# 3. Automated Security Issue Creator & Container Rebuild Trigger
+# ---------------------------------------------------------------------------
+create_security_issues:
+  stage: report security
+  image: docker.io/node:${NODE_VERSION}
+  when: always
+  needs:
+    - job: govulncheck
+      artifacts: true
+    - job: trivy_scan
+      artifacts: true
+  variables:
+    NODE_TLS_REJECT_UNAUTHORIZED: "0"
+  script:
+    - node .gitlab/create-cve-issues.mjs
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && ($CI_COMMIT_REF_NAME == "main")'
+
+# ---------------------------------------------------------------------------
+# DISABLED: GitLab Built-in Container Scanning (Enterprise Edition / Ultimate ONLY)
+# This job is commented out because the UI dashboard, MR security widget, and
+# Vulnerability Report tab generated by `Jobs/Container-Scanning.gitlab-ci.yml`
+# only work on GitLab Enterprise Edition (Ultimate tier).
+# ---------------------------------------------------------------------------
+# container_scanning:
+#   stage: scan container
+#   rules:
+#     - if: '$CI_PIPELINE_SOURCE == "schedule"'
+#   variables:
+#     SECURE_LOG_LEVEL: 'debug'
+#     CS_IMAGE: $CI_REGISTRY_IMAGE:latest
+#     CS_REGISTRY_INSECURE: 'true'

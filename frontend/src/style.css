@@ -783,4 +783,70 @@ textarea.sync-text:placeholder-shown {
   color: #f8fafc;
 }
 
+body.is-maximized {
+  overflow: hidden;
+}
+
+.login-card {
+  max-width: 560px;
+  width: 100%;
+  margin: 50px auto;
+}
+
+.field-label {
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.join-submit-btn {
+  margin-top: 10px;
+}
+
+.sidebar-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+  margin-bottom: 8px;
+  color: #e2e8f0;
+}
+
+.dropzone-hint {
+  font-size: 0.7rem;
+  margin-top: 4px;
+  opacity: 0.7;
+}
+
+.file-input-hidden {
+  display: none;
+}
+
+.shared-files-heading {
+  font-size: 0.8rem;
+  font-weight: 600;
+  margin-bottom: 6px;
+  color: var(--muted);
+}
+
+.empty-file-list {
+  color: #64748b;
+  text-align: center;
+  font-size: 0.8rem;
+  margin-top: 50px;
+}
+
+.file-download-btn {
+  background: #38bdf8;
+  color: #0f172a;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.sr-copy-textarea {
+  position: fixed;
+  opacity: 0;
+}
+
 

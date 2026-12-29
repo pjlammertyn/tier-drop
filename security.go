@@ -22,8 +22,8 @@ func isTrustedProxy(ip net.IP) bool {
 }
 
 // clientKey returns the rate-limit key for a request: the peer IP, or, when the
-// peer is a trusted proxy, the last X-Forwarded-For entry (the one that proxy
-// appended). IPv6 addresses are collapsed to their /64 so one host can't mint
+// peer is a trusted proxy, the last untrusted X-Forwarded-For entry across all
+// header lines. IPv6 addresses are collapsed to their /64 so one host can't mint
 // unlimited keys.
 func clientKey(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -35,7 +35,8 @@ func clientKey(r *http.Request) string {
 		return host
 	}
 	if isTrustedProxy(ip) {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if vals := r.Header.Values("X-Forwarded-For"); len(vals) > 0 {
+			xff := strings.Join(vals, ",")
 			parts := strings.Split(xff, ",")
 			for i := len(parts) - 1; i >= 0; i-- {
 				p := net.ParseIP(strings.TrimSpace(parts[i]))
@@ -60,7 +61,7 @@ func clientKey(r *http.Request) string {
 // ---------------------------------------------------------------------------
 
 // isHTTPS reports whether the request arrived over TLS directly or via a
-// trusted reverse proxy that set X-Forwarded-Proto: https.
+// trusted reverse proxy whose last X-Forwarded-Proto entry is "https".
 func isHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
@@ -70,7 +71,14 @@ func isHTTPS(r *http.Request) bool {
 		host = r.RemoteAddr
 	}
 	if ip := net.ParseIP(host); ip != nil && isTrustedProxy(ip) {
-		return strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https")
+		if vals := r.Header.Values("X-Forwarded-Proto"); len(vals) > 0 {
+			parts := strings.Split(strings.Join(vals, ","), ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				if p := strings.TrimSpace(parts[i]); p != "" {
+					return strings.EqualFold(p, "https")
+				}
+			}
+		}
 	}
 	return false
 }
@@ -91,7 +99,13 @@ func checkOrigin(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		return true
 	}
-	if u, err := url.Parse(origin); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host == r.Host {
+	if u, err := url.Parse(origin); err == nil &&
+		(u.Scheme == "http" || u.Scheme == "https") &&
+		u.Host == r.Host &&
+		u.Path == "" &&
+		u.RawQuery == "" &&
+		u.Fragment == "" &&
+		u.User == nil {
 		if isHTTPS(r) && u.Scheme != "https" {
 			return false
 		}
@@ -113,16 +127,16 @@ func (n noListFS) Open(name string) (http.File, error) {
 	}
 	st, err := f.Stat()
 	if err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, err
 	}
 	if st.IsDir() {
 		idx, err := n.fs.Open(strings.TrimSuffix(name, "/") + "/index.html")
 		if err != nil {
-			f.Close()
+			_ = f.Close()
 			return nil, os.ErrNotExist
 		}
-		idx.Close()
+		_ = idx.Close()
 	}
 	return f, nil
 }
@@ -134,13 +148,13 @@ func secureHeaders(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		if isHTTPS(r) {
 			h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
 		}
 		// Room names live in the query string; don't leak them via Referer.
 		h.Set("Referrer-Policy", "no-referrer")
-		// Adjust if your index.html uses inline scripts/styles or external hosts.
-		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com https://esm.sh; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }

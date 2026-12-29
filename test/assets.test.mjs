@@ -7,66 +7,78 @@ const root = process.cwd();
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
 describe('Static web assets and CSP alignment', () => {
-  it('ships required non-empty assets in public/', () => {
-    for (const rel of ['public/index.html', 'public/style.css', 'public/favicon.svg', 'public/app.js']) {
+  it('ships required Vite frontend source files and builds public/ output', () => {
+    for (const rel of [
+      'package.json',
+      'vite.config.js',
+      'frontend/index.html',
+      'frontend/public/favicon.svg',
+      'frontend/src/constants.js',
+      'frontend/src/state.js',
+      'frontend/src/encoding.js',
+      'frontend/src/crypto.js',
+      'frontend/src/highlight.js',
+      'frontend/src/templates.js',
+      'frontend/src/app.js',
+      'frontend/src/style.css',
+      'frontend/src/prism-init.js',
+      'frontend/src/prism.js',
+      'public/index.html',
+      'public/favicon.svg'
+    ]) {
       const stat = fs.statSync(path.join(root, rel));
       assert.ok(stat.isFile() && stat.size > 0, `${rel} should be a non-empty file`);
     }
+
+    const assetsDir = path.join(root, 'public/assets');
+    const builtAssets = fs.readdirSync(assetsDir);
+    assert.ok(builtAssets.some((f) => f.endsWith('.js')), 'expected Vite-built JS bundle in public/assets/');
+    assert.ok(builtAssets.some((f) => f.endsWith('.css')), 'expected Vite-built CSS bundle in public/assets/');
   });
 
-  it('hardens script tags and contains no inline executable scripts in index.html', () => {
-    const html = read('public/index.html');
-    assert.ok(html.includes('<tier-drop></tier-drop>'), 'missing <tier-drop> root element');
-    assert.match(html, /<script[^>]*type="module"[^>]*src="app\.js(\?[^"]*)?"/);
-
-    const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
-    assert.ok(scripts.length > 0, 'expected script tags in index.html');
-
-    let sawPrismCore = false;
-    for (const [, attrs, body] of scripts) {
-      assert.equal(body.trim(), '', `unexpected inline script body: ${body.trim()}`);
-      if (/\bsrc="https?:\/\//i.test(attrs)) {
-        assert.match(attrs, /\bcrossorigin="anonymous"/i, `external script missing crossorigin: ${attrs}`);
-        assert.match(attrs, /\breferrerpolicy="no-referrer"/i, `external script missing referrerpolicy: ${attrs}`);
-        if (attrs.includes('prism.min.js')) {
-          sawPrismCore = true;
-          assert.match(attrs, /\bdata-manual\b/i, 'prism.min.js must include data-manual');
-        }
+  it('hardens script tags and contains no inline executable scripts in frontend and built HTML', () => {
+    for (const rel of ['frontend/index.html', 'public/index.html']) {
+      const html = read(rel);
+      assert.ok(html.includes('<tier-drop></tier-drop>'), `${rel} missing <tier-drop> root element`);
+      const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+      assert.ok(scripts.length > 0, `expected script tags in ${rel}`);
+      for (const [, attrs, body] of scripts) {
+        assert.equal(body.trim(), '', `unexpected inline script body in ${rel}: ${body.trim()}`);
+        assert.doesNotMatch(attrs, /\bsrc="https?:\/\//i, `unexpected external script in ${rel}: ${attrs}`);
       }
     }
-    assert.ok(sawPrismCore, 'expected prism.min.js script tag');
   });
 
-  it('aligns security.go Content-Security-Policy with external script origins', () => {
-    const html = read('public/index.html');
-    const appJs = read('public/app.js');
+  it('bundles all client scripts locally with strict CSP and pinned Dockerfile digests', () => {
+    const srcFiles = fs.readdirSync(path.join(root, 'frontend/src')).filter((f) => f.endsWith('.js'));
+    assert.ok(srcFiles.length >= 9, 'expected modular JS files under frontend/src/');
+    for (const file of srcFiles) {
+      const content = read(`frontend/src/${file}`);
+      assert.doesNotMatch(content, /from\s+['"]https?:\/\//i, `frontend/src/${file} must not import from external URLs`);
+      assert.doesNotMatch(content, /\bstyle="/i, `frontend/src/${file} must not contain inline style attributes`);
+    }
+    const prismJs = read('frontend/src/prism.js');
     const securityGo = read('security.go');
+    const dockerfile = read('Dockerfile');
+
+    assert.ok(prismJs.includes('./prism-init.js'), 'prism.js must initialize Prism.manual before importing prismjs');
 
     const cspMatch = securityGo.match(/Content-Security-Policy",\s*"([^"]+)"/);
     assert.ok(cspMatch, 'CSP header not found in security.go');
-    const scriptSrcMatch = cspMatch[1].match(/script-src\s+([^;]+)/);
-    assert.ok(scriptSrcMatch, 'script-src directive not found in CSP');
-    const scriptSrc = scriptSrcMatch[1];
+    assert.ok(cspMatch[1].includes("script-src 'self';"), `CSP must lock script-src to 'self': ${cspMatch[1]}`);
+    assert.ok(cspMatch[1].includes("style-src 'self';"), `CSP must lock style-src to 'self': ${cspMatch[1]}`);
+    assert.ok(!cspMatch[1].includes("'unsafe-inline'"), `CSP must not contain unsafe-inline: ${cspMatch[1]}`);
 
-    assert.ok(!scriptSrc.includes("'unsafe-inline'"), 'script-src must not allow unsafe-inline');
-
-    const origins = new Set();
-    for (const m of html.matchAll(/\bsrc="(https:\/\/[^/"]+)/gi)) {
-      origins.add(m[1]);
-    }
-    for (const m of appJs.matchAll(/from\s+'(https:\/\/[^/']+)/gi)) {
-      origins.add(m[1]);
-    }
-    assert.ok(origins.size > 0, 'expected at least one external script origin');
-
-    for (const origin of origins) {
-      assert.ok(scriptSrc.includes(origin), `CSP script-src missing origin ${origin}: ${scriptSrc}`);
+    const fromLines = [...dockerfile.matchAll(/^FROM\s+(\S+)/gm)].map((m) => m[1]);
+    assert.ok(fromLines.length >= 3, 'expected multi-stage Dockerfile with web-builder, go-builder, and production stages');
+    for (const img of fromLines) {
+      assert.ok(img.includes('@sha256:'), `Dockerfile image must be digest-pinned: ${img}`);
     }
   });
 
   it('documents Tier 0, Tier 1, Tier 2 and all env vars in README.md', () => {
     const readme = read('README.md');
-    for (const token of ['Tier 0', 'Tier 1', 'Tier 2', 'PAW', 'PowerShell', 'ADDR', 'ALLOWED_ORIGINS', 'TRUSTED_PROXIES', 'LOG_LEVEL', 'LOG_FORMAT']) {
+    for (const token of ['Tier 0', 'Tier 1', 'Tier 2', 'PAW', 'PowerShell', 'Vite', 'ADDR', 'ALLOWED_ORIGINS', 'TRUSTED_PROXIES', 'LOG_LEVEL', 'LOG_FORMAT']) {
       assert.ok(readme.includes(token), `README.md missing expected content: ${token}`);
     }
   });

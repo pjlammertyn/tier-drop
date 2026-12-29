@@ -8,6 +8,7 @@
       "mode": "debug",
       "program": "${workspaceFolder}",
       "cwd": "${workspaceFolder}",
+      "preLaunchTask": "web: build",
       "env": {
         "ADDR": "127.0.0.1:8080"
       }
@@ -19,6 +20,7 @@
       "mode": "debug",
       "program": "${workspaceFolder}",
       "cwd": "${workspaceFolder}",
+      "preLaunchTask": "web: build",
       "envFile": "${workspaceFolder}/.env"
     },
     {

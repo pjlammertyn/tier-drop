@@ -30,7 +30,9 @@ go.work.sum
 
 # Build outputs & debug binaries
 /dist/
+/public/
 /tier-drop
+node_modules/
 __debug_bin*
 
 # Local editor & tooling state

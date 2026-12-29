@@ -39,6 +39,13 @@ function makeClassList(el) {
     contains(name) {
       return set.has(name);
     },
+    toggle(name, force) {
+      const shouldAdd = force !== undefined ? Boolean(force) : !set.has(name);
+      if (shouldAdd) set.add(name);
+      else set.delete(name);
+      sync();
+      return shouldAdd;
+    },
     _replaceFromString(str) {
       set.clear();
       for (const part of String(str || '').split(/\s+/)) {
@@ -230,9 +237,10 @@ export const applyUpdate = (doc, update) => {
   registerHooks({
     resolve(specifier, context, nextResolve) {
       if (
-        specifier === 'https://esm.sh/lit@3.2.1' ||
-        specifier === 'https://esm.sh/@lit-labs/signals@0.1.2' ||
-        specifier === 'https://esm.sh/yjs@13.6.18'
+        specifier === 'lit' ||
+        specifier === '@lit-labs/signals' ||
+        specifier === 'yjs' ||
+        specifier === './prism.js'
       ) {
         return {
           url: `mock-pkg:${specifier}`,
@@ -243,14 +251,17 @@ export const applyUpdate = (doc, update) => {
       return nextResolve(specifier, context);
     },
     load(url, context, nextLoad) {
-      if (url === 'mock-pkg:https://esm.sh/lit@3.2.1') {
+      if (url === 'mock-pkg:lit') {
         return { format: 'module', shortCircuit: true, source: litMock };
       }
-      if (url === 'mock-pkg:https://esm.sh/@lit-labs/signals@0.1.2') {
+      if (url === 'mock-pkg:@lit-labs/signals') {
         return { format: 'module', shortCircuit: true, source: signalsMock };
       }
-      if (url === 'mock-pkg:https://esm.sh/yjs@13.6.18') {
+      if (url === 'mock-pkg:yjs') {
         return { format: 'module', shortCircuit: true, source: yjsMock };
+      }
+      if (url === 'mock-pkg:./prism.js') {
+        return { format: 'module', shortCircuit: true, source: '' };
       }
       return nextLoad(url, context);
     }
@@ -347,13 +358,21 @@ function installGlobals() {
   });
 }
 
+let globalsInstalled = false;
+
+export function ensureGlobals() {
+  if (globalsInstalled) return;
+  globalsInstalled = true;
+  installGlobals();
+}
+
 let loadedModule = null;
 
 export async function loadApp() {
   if (loadedModule) return loadedModule;
   installMockHooks();
-  installGlobals();
-  loadedModule = await import('../../public/app.js');
+  ensureGlobals();
+  loadedModule = await import('../../frontend/src/app.js');
   return loadedModule;
 }
 

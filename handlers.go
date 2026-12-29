@@ -134,6 +134,7 @@ func handleEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case frame := <-client.ch:
+			client.dequeue(frame)
 			// frame is pre-formatted as "data: <compacted-json>\n\n" and shared read-only
 			// across all recipients in the room (zero per-client buffer allocation).
 			if err := write(frame); err != nil {
@@ -163,7 +164,7 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodOptions {
 		h := w.Header()
 		h.Set("Access-Control-Allow-Methods", "POST, OPTIONS")
-		h.Set("Access-Control-Allow-Headers", "Content-Type")
+		h.Set("Access-Control-Allow-Headers", "Content-Type, X-Room-Auth")
 		h.Set("Access-Control-Max-Age", "600")
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -193,10 +194,23 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 	}
 	tag := roomTag(roomName)
 
+	// Require X-Room-Auth before lookupRoom so unauthenticated probes can't enumerate rooms.
+	roomAuth := strings.TrimSpace(r.Header.Get("X-Room-Auth"))
+	if len(roomAuth) < minRoomAuthLen || len(roomAuth) > maxRoomAuthLen {
+		slog.Warn("send missing or invalid room auth", "client", key, "room", tag)
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
 	room := lookupRoom(roomName)
 	if room == nil {
 		slog.Debug("send unknown room", "client", key, "room", tag)
 		http.Error(w, "unknown room", http.StatusNotFound)
+		return
+	}
+	if !room.verifyOrBindAuth(roomAuth) {
+		slog.Warn("send room auth mismatch", "client", key, "room", tag)
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 
@@ -266,10 +280,7 @@ func handleSend(w http.ResponseWriter, r *http.Request) {
 
 	evicted := 0
 	for _, c := range clients {
-		select {
-		case c.ch <- frame: // frame is read-only after this point; shared between clients
-		default:
-			c.kick() // slow client: disconnect it instead of silently losing messages
+		if !c.enqueue(frame) {
 			evicted++
 		}
 	}

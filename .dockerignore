@@ -15,4 +15,6 @@ skills-lock.json
 .github
 test
 website
+node_modules
+public
 

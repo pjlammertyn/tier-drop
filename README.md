@@ -22,7 +22,7 @@ Shared clipboards, SMB file shares, chat apps, and email bridge these tiers by e
 
 - Every character and file is encrypted in the browser **before** leaving the device.
 - The relay server routes **opaque ciphertext only** in memory — it never sees the room name, password, plaintext text, or file contents.
-- Shared files auto-expire after **5 minutes** in the client, and idle rooms are pruned after **30 minutes** in server memory.
+- Shared files auto-expire after **5 minutes** in the client, and idle rooms are pruned after **5 minutes** in server memory.
 
 ### Real-World Workflow: Daily Driver (AI) → PAW
 
@@ -34,15 +34,17 @@ A common scenario is drafting or troubleshooting a **PowerShell script** with an
 
 - **Client-side key derivation (PBKDF2-HMAC-SHA256):**
   - `600,000` iterations with domain-separated salt `tier-drop-v1:<roomName>`.
-  - Outputs **512 bits**: the first 256 bits become a non-extractable `AES-GCM` key; the remaining 256 bits are base64url-encoded as the opaque `serverRoomId`.
-  - The server only receives `serverRoomId` — never the user's room name or password.
-- **Authenticated encryption (AES-256-GCM):**
+  - Outputs **768 bits**: 256 bits become a non-extractable `AES-GCM` key, 256 bits become the opaque base64url `serverRoomId`, and 256 bits become the `X-Room-Auth` token sent in headers (never in URLs).
+  - The server only receives `serverRoomId` and a constant-time-verified SHA-256 hash of `X-Room-Auth` — never the user's room name or password.
+- **Authenticated encryption & replay protection (AES-256-GCM):**
   - Every CRDT update and file share uses a fresh 96-bit random IV (`crypto.getRandomValues`), a 128-bit authentication tag, and `serverRoomId` bound as Additional Authenticated Data (AAD).
+  - File shares carry an encrypted `sentAt` timestamp (60-second replay window) and are deduplicated against a per-session seen-ID set.
 - **Zero server persistence & minimal browser storage:**
-  - All rooms and message fan-out live strictly in memory via Server-Sent Events (SSE) and `POST /api/send`.
-  - Active room credentials are stored in `sessionStorage` only (cleared on tab close or leaving the room); legacy `localStorage` keys are purged on startup.
-- **Hardened HTTP & static serving:**
-  - Strict `Content-Security-Policy` (no `'unsafe-inline'` in `script-src`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin`, `Permissions-Policy`, `Referrer-Policy: no-referrer`, and HSTS on HTTPS requests (direct TLS or trusted reverse proxy).
+  - All rooms and message fan-out live strictly in memory over Server-Sent Events (SSE) and `POST /api/send`.
+  - The room password stays in memory only (never stored in `sessionStorage` or `localStorage`). Only the room name is kept in `sessionStorage`; legacy password keys are purged on startup.
+- **Self-hosted dependencies & hardened HTTP:**
+  - `lit`, `@lit-labs/signals`, `yjs`, and `prismjs` are bundled locally into `public/` by **Vite** — zero runtime CDN calls, enabling strict `script-src 'self'; style-src 'self'` CSP and air-gapped/PAW deployments.
+  - Enforces `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, `Permissions-Policy`, `Referrer-Policy: no-referrer`, and HSTS on HTTPS requests (direct TLS or trusted reverse proxy).
   - `noListFS` disables directory listings on `./public`.
 - **Safe rendering & file handling:**
   - Syntax highlighting renders exclusively with DOM `Text` nodes and allowlisted `<span>` class names (no `innerHTML` injection path).
@@ -82,13 +84,21 @@ docker run --rm -p 127.0.0.1:8080:8080 tier-drop:local
 
 ### Run from source
 
-Requires Go 1.21+ (built and tested in CI with Go 1.27):
+Requires Node.js 20.19+/22.12+ (for Vite frontend build) and Go 1.21+ (built and tested in CI with Node 26 and Go 1.27):
 
 ```sh
+npm ci --ignore-scripts
+npm run build
 ADDR=127.0.0.1:8080 go run .
 ```
 
 Then open `http://127.0.0.1:8080` in your browser.
+
+For frontend development with hot reload (proxies `/api` to the Go server on `127.0.0.1:8080`):
+
+```sh
+npm run dev
+```
 
 > **Secure context requirement:** The Web Crypto API (`crypto.subtle`) requires either a loopback URL (`http://localhost` / `http://127.0.0.1`) or **HTTPS**. For production deployments across tiers, terminate TLS at a reverse proxy (e.g., Caddy, nginx, Traefik) and set `TRUSTED_PROXIES` to the proxy's CIDR so client IP rate limiting and HSTS work correctly.
 
@@ -119,7 +129,7 @@ All environment variables are optional:
 | Max active rooms | `500` |
 | Max clients per room | `32` |
 | File ephemeral TTL | `5` minutes (client-side) |
-| Idle room cleanup | `30` minutes |
+| Idle room cleanup | `5` minutes (evicts oldest empty room if full) |
 
 ---
 
@@ -135,7 +145,10 @@ All environment variables are optional:
 ├── security.go             # Trusted proxy IP resolution, CORS/origin checks, CSP, noListFS
 ├── handlers.go             # GET /api/events (SSE) and POST /api/send handlers
 ├── *_test.go               # Zero-dependency Go unit and HTTP integration tests
-├── public/                 # Browser client (index.html, app.js, style.css, favicon.svg)
+├── frontend/               # Vite source (constants, state, encoding, crypto, highlight, templates, app, prism, style)
+├── public/                 # Generated Vite production build output (gitignored, served by Go)
+├── package.json            # Frontend dependencies and Vite build scripts
+├── vite.config.js          # Vite configuration (builds frontend/ -> public/, proxies /api in dev)
 ├── test/                   # Node.js built-in web unit and asset security tests
 ├── website/                # Static project website deployed to GitHub Pages
 ├── Dockerfile              # Multi-stage static Go build on distroless nonroot image
@@ -154,9 +167,10 @@ go test -mod=readonly -race -shuffle=on -count=1 -cover ./...
 staticcheck ./...
 gosec -quiet -severity medium -confidence medium -exclude-generated ./...
 
-# Web syntax checks and unit/asset tests (Node.js)
-node --check public/app.js
-node --check website/main.js
+# Frontend build, syntax checks, and unit/asset tests (Node.js)
+npm ci --ignore-scripts
+npm run build
+for f in frontend/src/*.js website/main.js; do node --check "$f"; done
 node --test test/*.test.mjs
 ```
 

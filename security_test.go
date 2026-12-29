@@ -71,6 +71,7 @@ func TestClientKey(t *testing.T) {
 		proxies    []string
 		remoteAddr string
 		xff        string
+		xffHeaders []string
 		want       string
 	}{
 		{
@@ -132,6 +133,13 @@ func TestClientKey(t *testing.T) {
 			xff:        "2001:db8:aaaa:bbbb:1::99",
 			want:       "2001:db8:aaaa:bbbb::",
 		},
+		{
+			name:       "trusted proxy joins multiple X-Forwarded-For header lines",
+			proxies:    []string{"10.0.0.0/8"},
+			remoteAddr: "10.0.0.1:8080",
+			xffHeaders: []string{"1.2.3.4", "198.51.100.77"},
+			want:       "198.51.100.77",
+		},
 	}
 
 	for _, tt := range tests {
@@ -145,6 +153,9 @@ func TestClientKey(t *testing.T) {
 			if tt.xff != "" {
 				r.Header.Set("X-Forwarded-For", tt.xff)
 			}
+			for _, h := range tt.xffHeaders {
+				r.Header.Add("X-Forwarded-For", h)
+			}
 			if got := clientKey(r); got != tt.want {
 				t.Errorf("clientKey() = %q, want %q", got, tt.want)
 			}
@@ -154,12 +165,13 @@ func TestClientKey(t *testing.T) {
 
 func TestIsHTTPS(t *testing.T) {
 	tests := []struct {
-		name       string
-		proxies    []string
-		remoteAddr string
-		withTLS    bool
-		proto      string
-		want       bool
+		name         string
+		proxies      []string
+		remoteAddr   string
+		withTLS      bool
+		proto        string
+		protoHeaders []string
+		want         bool
 	}{
 		{
 			name:       "direct TLS",
@@ -206,6 +218,13 @@ func TestIsHTTPS(t *testing.T) {
 			proto:      "https",
 			want:       true,
 		},
+		{
+			name:         "trusted proxy uses last X-Forwarded-Proto header line",
+			proxies:      []string{"10.0.0.0/8"},
+			remoteAddr:   "10.0.0.1:1234",
+			protoHeaders: []string{"https", "http"},
+			want:         false,
+		},
 	}
 
 	for _, tt := range tests {
@@ -221,6 +240,9 @@ func TestIsHTTPS(t *testing.T) {
 			}
 			if tt.proto != "" {
 				r.Header.Set("X-Forwarded-Proto", tt.proto)
+			}
+			for _, h := range tt.protoHeaders {
+				r.Header.Add("X-Forwarded-Proto", h)
 			}
 			if got := isHTTPS(r); got != tt.want {
 				t.Errorf("isHTTPS() = %v, want %v", got, tt.want)
@@ -315,6 +337,18 @@ func TestCheckOrigin(t *testing.T) {
 			name:   "malformed origin rejected",
 			host:   "example.com",
 			origin: "://bad",
+			want:   false,
+		},
+		{
+			name:   "same-origin with path rejected",
+			host:   "example.com",
+			origin: "http://example.com/evil",
+			want:   false,
+		},
+		{
+			name:   "same-origin with userinfo rejected",
+			host:   "example.com",
+			origin: "http://user@example.com",
 			want:   false,
 		},
 	}
@@ -432,12 +466,13 @@ func TestSecureHeaders(t *testing.T) {
 	handler := secureHeaders(inner)
 
 	wantHeaders := map[string]string{
-		"X-Content-Type-Options":     "nosniff",
-		"X-Frame-Options":            "DENY",
-		"Permissions-Policy":         "camera=(), microphone=(), geolocation=()",
-		"Cross-Origin-Opener-Policy": "same-origin",
-		"Referrer-Policy":            "no-referrer",
-		"Content-Security-Policy":    "default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com https://esm.sh; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+		"X-Content-Type-Options":       "nosniff",
+		"X-Frame-Options":              "DENY",
+		"Permissions-Policy":           "camera=(), microphone=(), geolocation=()",
+		"Cross-Origin-Opener-Policy":   "same-origin",
+		"Cross-Origin-Resource-Policy": "same-origin",
+		"Referrer-Policy":              "no-referrer",
+		"Content-Security-Policy":      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
 	}
 
 	t.Run("plain HTTP omits HSTS", func(t *testing.T) {

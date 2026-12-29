@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+const testRoomAuth = "valid-room-auth-token-123456"
+
 func TestHandleEvents_Errors(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -73,7 +75,7 @@ func TestHandleEvents_Errors(t *testing.T) {
 			setup: func(_ *testing.T) {
 				roomsMu.Lock()
 				for i := 0; i < maxRooms; i++ {
-					rooms[fmt.Sprintf("room-%04d", i)] = &Room{clients: make(map[*Client]struct{}), lastAct: time.Now()}
+					rooms[fmt.Sprintf("room-%04d", i)] = &Room{clients: map[*Client]struct{}{newClient(): {}}, lastAct: time.Now()}
 				}
 				roomsMu.Unlock()
 			},
@@ -131,6 +133,8 @@ func TestHandleSend_Errors(t *testing.T) {
 		target      string
 		origin      string
 		contentType string
+		roomAuth    string
+		omitAuth    bool
 		body        io.Reader
 		contentLen  int64
 		setup       func(t *testing.T)
@@ -156,8 +160,8 @@ func TestHandleSend_Errors(t *testing.T) {
 				if got := rec.Header().Get("Access-Control-Allow-Methods"); got != "POST, OPTIONS" {
 					t.Errorf("Allow-Methods = %q, want POST, OPTIONS", got)
 				}
-				if got := rec.Header().Get("Access-Control-Allow-Headers"); got != "Content-Type" {
-					t.Errorf("Allow-Headers = %q, want Content-Type", got)
+				if got := rec.Header().Get("Access-Control-Allow-Headers"); got != "Content-Type, X-Room-Auth" {
+					t.Errorf("Allow-Headers = %q, want Content-Type, X-Room-Auth", got)
 				}
 				if got := rec.Header().Get("Access-Control-Max-Age"); got != "600" {
 					t.Errorf("Max-Age = %q, want 600", got)
@@ -196,6 +200,31 @@ func TestHandleSend_Errors(t *testing.T) {
 			contentType: "application/json",
 			body:        strings.NewReader(`{}`),
 			wantCode:    http.StatusBadRequest,
+		},
+		{
+			name:        "missing X-Room-Auth returns 403 before room lookup",
+			method:      http.MethodPost,
+			target:      "/api/send?room=unknownRoom1",
+			contentType: "application/json",
+			omitAuth:    true,
+			body:        strings.NewReader(`{}`),
+			wantCode:    http.StatusForbidden,
+		},
+		{
+			name:        "mismatched X-Room-Auth returns 403",
+			method:      http.MethodPost,
+			target:      "/api/send?room=roomAlpha1",
+			contentType: "application/json",
+			roomAuth:    "different-room-auth-token-999999",
+			body:        strings.NewReader(`{}`),
+			setup: func(t *testing.T) {
+				r, err := getOrCreateRoom("roomAlpha1")
+				if err != nil {
+					t.Fatalf("getOrCreateRoom: %v", err)
+				}
+				r.verifyOrBindAuth(testRoomAuth)
+			},
+			wantCode: http.StatusForbidden,
 		},
 		{
 			name:        "unknown room returns 404 and does not create room",
@@ -287,6 +316,13 @@ func TestHandleSend_Errors(t *testing.T) {
 			}
 			if tt.contentType != "" {
 				r.Header.Set("Content-Type", tt.contentType)
+			}
+			if !tt.omitAuth {
+				tok := tt.roomAuth
+				if tok == "" {
+					tok = testRoomAuth
+				}
+				r.Header.Set("X-Room-Auth", tok)
 			}
 			rec := httptest.NewRecorder()
 			handleSend(rec, r)
@@ -393,6 +429,7 @@ func TestSSEBroadcastAndLifecycle(t *testing.T) {
 			t.Fatalf("NewRequest POST: %v", err)
 		}
 		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+		req.Header.Set("X-Room-Auth", testRoomAuth)
 		resp, err := srv.Client().Do(req)
 		if err != nil {
 			t.Fatalf("POST %s: %v", url, err)
@@ -503,6 +540,7 @@ func TestHandleSend_EvictsSlowClient(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/send?room=slowRoom1", strings.NewReader(`{"x":1}`))
 	r.RemoteAddr = "192.0.2.1:5000"
 	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("X-Room-Auth", testRoomAuth)
 	rec := httptest.NewRecorder()
 	handleSend(rec, r)
 

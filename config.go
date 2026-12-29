@@ -1,7 +1,6 @@
 package main
 
 import (
-	"log"
 	"log/slog"
 	"net"
 	"os"
@@ -14,11 +13,15 @@ const (
 	maxRooms          = 500
 	maxSSEPerIP       = 10
 
-	maxTextBodySize = 256 << 10 // 256 KiB per text CRDT message
-	maxFileBodySize = 20 << 20  // 20 MiB per file message; supports up to 10 MB files with encryption/base64 overhead
-	clientBufSize   = 32        // buffer per client for bursty updates (e.g. fast typing)
+	maxTextBodySize      = 256 << 10 // 256 KiB per text CRDT message
+	maxFileBodySize      = 20 << 20  // 20 MiB per file message; supports up to 10 MB files with encryption/base64 overhead
+	clientBufSize        = 32        // buffer per client for bursty updates (e.g. fast typing)
+	maxClientQueuedBytes = 24 << 20  // per-client queued frame byte cap to prevent slow-reader OOM
 
-	roomIdleTimeout = 30 * time.Minute
+	minRoomAuthLen = 16
+	maxRoomAuthLen = 128
+
+	roomIdleTimeout = 5 * time.Minute
 	keepAliveEvery  = 20 * time.Second
 	writeTimeout    = 30 * time.Second // a client that can't take a write in this time is dropped
 
@@ -47,7 +50,8 @@ func loadConfig() {
 		}
 		_, n, err := net.ParseCIDR(c)
 		if err != nil {
-			log.Fatalf("bad TRUSTED_PROXIES entry %q: %v", c, err)
+			slog.Error("invalid TRUSTED_PROXIES entry", "entry", sanitizeLogValue(c), "error", err)
+			os.Exit(1)
 		}
 		trustedProxies = append(trustedProxies, n)
 	}

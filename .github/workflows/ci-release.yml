@@ -71,10 +71,16 @@ jobs:
         if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.ref_type == 'tag'
         run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
 
+      - name: Install frontend dependencies & build (Vite)
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+
       - name: JavaScript syntax check
         run: |
-          node --check public/app.js
-          node --check website/main.js
+          for f in frontend/src/*.js website/main.js; do
+            node --check "$f"
+          done
 
       - name: Web tests
         run: node --test test/*.test.mjs
@@ -274,6 +280,15 @@ jobs:
           go-version: "1.27.x"
           check-latest: true
 
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+
+      - name: Build frontend assets (Vite)
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+
       - name: Build static binary & bundle public assets
         run: |
           mkdir -p dist stage
@@ -318,7 +333,7 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           files: artifacts/*
           generate_release_notes: true

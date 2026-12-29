@@ -54,6 +54,45 @@ func TestClient_Kick(t *testing.T) {
 	}
 }
 
+func TestClient_EnqueueDequeueByteCap(t *testing.T) {
+	t.Parallel()
+
+	c := newClient()
+	bigFrame := make([]byte, maxClientQueuedBytes/2+1)
+	if !c.enqueue(bigFrame) {
+		t.Fatal("first frame under byte cap should enqueue")
+	}
+	if c.enqueue(bigFrame) {
+		t.Fatal("second frame exceeding maxClientQueuedBytes should be rejected")
+	}
+	select {
+	case <-c.done:
+	default:
+		t.Fatal("expected client to be kicked when queued byte cap is exceeded")
+	}
+
+	got := <-c.ch
+	c.dequeue(got)
+	if n := c.queuedBytes.Load(); n != 0 {
+		t.Fatalf("queuedBytes after dequeue = %d, want 0", n)
+	}
+}
+
+func TestRoom_VerifyOrBindAuth(t *testing.T) {
+	t.Parallel()
+
+	r := &Room{clients: make(map[*Client]struct{}), lastAct: time.Now()}
+	if !r.verifyOrBindAuth("token-alpha-123456") {
+		t.Fatal("first auth token should bind and succeed")
+	}
+	if !r.verifyOrBindAuth("token-alpha-123456") {
+		t.Fatal("matching auth token should succeed")
+	}
+	if r.verifyOrBindAuth("token-wrong-123456") {
+		t.Fatal("mismatched auth token should fail")
+	}
+}
+
 func TestGetOrCreateRoom(t *testing.T) {
 	t.Run("creates and reuses room", func(t *testing.T) {
 		resetGlobals(t)
@@ -73,11 +112,38 @@ func TestGetOrCreateRoom(t *testing.T) {
 		}
 	})
 
-	t.Run("returns errTooManyRooms at maxRooms", func(t *testing.T) {
+	t.Run("evicts oldest empty room when at maxRooms", func(t *testing.T) {
+		resetGlobals(t)
+		base := time.Now().Add(-10 * time.Minute)
+		roomsMu.Lock()
+		for i := 0; i < maxRooms; i++ {
+			rooms[fmt.Sprintf("room-%04d", i)] = &Room{
+				clients: make(map[*Client]struct{}),
+				lastAct: base.Add(time.Duration(i) * time.Second),
+			}
+		}
+		roomsMu.Unlock()
+
+		r, err := getOrCreateRoom("replacement-room")
+		if err != nil || r == nil {
+			t.Fatalf("expected eviction to succeed, got (%v, %v)", r, err)
+		}
+		if lookupRoom("room-0000") != nil {
+			t.Error("expected oldest empty room-0000 to be evicted")
+		}
+		if lookupRoom("room-0001") == nil {
+			t.Error("expected newer empty room-0001 to remain")
+		}
+	})
+
+	t.Run("returns errTooManyRooms when all rooms are active", func(t *testing.T) {
 		resetGlobals(t)
 		roomsMu.Lock()
 		for i := 0; i < maxRooms; i++ {
-			rooms[fmt.Sprintf("room-%04d", i)] = &Room{clients: make(map[*Client]struct{}), lastAct: time.Now()}
+			rooms[fmt.Sprintf("room-%04d", i)] = &Room{
+				clients: map[*Client]struct{}{newClient(): {}},
+				lastAct: time.Now(),
+			}
 		}
 		roomsMu.Unlock()
 

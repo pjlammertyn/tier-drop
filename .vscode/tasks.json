@@ -32,6 +32,7 @@
       "label": "go: run",
       "type": "shell",
       "command": "go run -mod=readonly .",
+      "dependsOn": ["web: build"],
       "options": {
         "env": {
           "ADDR": "127.0.0.1:8080"
@@ -112,9 +113,39 @@
       "problemMatcher": []
     },
     {
+      "label": "web: install",
+      "type": "shell",
+      "command": "npm ci --ignore-scripts",
+      "problemMatcher": []
+    },
+    {
+      "label": "web: build",
+      "type": "shell",
+      "command": "npm run build",
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "web: dev",
+      "type": "shell",
+      "command": "npm run dev",
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "tier-drop-vite",
+        "pattern": {
+          "regexp": "^$"
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^.*$",
+          "endsPattern": "Local:"
+        }
+      }
+    },
+    {
       "label": "web: syntax check",
       "type": "shell",
-      "command": "node --check public/app.js",
+      "command": "for f in frontend/src/*.js website/main.js; do node --check \"$f\"; done",
       "group": "test",
       "problemMatcher": []
     },
@@ -133,6 +164,7 @@
         "go: staticcheck",
         "go: gosec",
         "go: vulncheck",
+        "web: build",
         "web: syntax check",
         "web: test"
       ],

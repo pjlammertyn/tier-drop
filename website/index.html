@@ -144,23 +144,23 @@
             <h3>PBKDF2 Key Splitting</h3>
             <p>
               Runs 600,000 iterations of PBKDF2-HMAC-SHA256 with salt <code>tier-drop-v1:&lt;roomName&gt;</code>
-              to derive a non-extractable 256-bit AES-GCM key and a separate opaque <code>serverRoomId</code>.
+              to derive 768 bits: a non-extractable AES-256-GCM key, an opaque <code>serverRoomId</code>, and an <code>X-Room-Auth</code> header token.
             </p>
           </article>
 
           <article class="feature-card">
-            <h3>AES-256-GCM with AAD</h3>
+            <h3>AES-256-GCM &amp; Replay Guard</h3>
             <p>
               Each text update and file upload gets a fresh 96-bit random IV and binds
-              <code>serverRoomId</code> as Additional Authenticated Data to block tampering and cross-room replay.
+              <code>serverRoomId</code> as AAD, while encrypted <code>sentAt</code> timestamps and seen-ID checks block file replays.
             </p>
           </article>
 
           <article class="feature-card">
             <h3>Zero Persistence &amp; 5m TTL</h3>
             <p>
-              Messages fan out purely in memory over Server-Sent Events. Shared files disappear automatically
-              after 5 minutes, and credentials live only in <code>sessionStorage</code>.
+              Messages fan out purely in memory over Server-Sent Events. Shared files expire after 5 minutes,
+              and room passwords stay in memory only (never written to browser storage).
             </p>
           </article>
 
@@ -175,8 +175,8 @@
           <article class="feature-card">
             <h3>Hardened HTTP &amp; Rate Limits</h3>
             <p>
-              Enforces strict CSP, HSTS (on HTTPS), <code>nosniff</code>, <code>DENY</code> framing,
-              disabled directory listings, token-bucket limits, IPv6 <code>/64</code> collapsing, and slow-client eviction.
+              Vite-bundled self-hosted JS with strict <code>script-src 'self'; style-src 'self'</code> CSP, HSTS (on HTTPS),
+              <code>nosniff</code>, <code>DENY</code> framing, <code>CORP</code>, token-bucket limits, IPv6 <code>/64</code> collapsing, and byte-capped slow-client eviction.
             </p>
           </article>
 
@@ -361,8 +361,8 @@ ADDR=127.0.0.1:8080 go run .</code></pre>
             <summary>What happens to files and rooms after I close the tab?</summary>
             <div class="faq-body">
               <p>
-                Credentials live only in <code>sessionStorage</code> and are discarded when the tab closes.
-                Shared files auto-expire on clients after 5 minutes, and empty rooms are pruned from server memory after 30 minutes of inactivity.
+                Room passwords live in memory only and are never written to browser storage.
+                Shared files auto-expire on clients after 5 minutes, and empty rooms are pruned from server memory after 5 minutes of inactivity.
               </p>
             </div>
           </details>
